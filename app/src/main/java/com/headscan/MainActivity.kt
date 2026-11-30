@@ -140,7 +140,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
     /** "Match head skin to face" button on the preview. */
     private var matchSkin = false
     /** Debug texture options (⋮ menu), all off on each app start. */
-    private var dbgWholeHead = false
+    private var dbgWholeHead = true
     private var dbgPhotoHair = false
     private var dbgRealSkin = false
     private var dbgWideBlend = false
@@ -851,7 +851,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                 // Selfie mode: the person's outline in each photo, to measure the head.
                 val outlines = if (isSelfie) {
                     runOnUiThread { showStatus("Measuring your head from the photos…") }
-                    try { Silhouettes.compute(frames.filter { it.priority <= 1f }) } catch (e: Throwable) { null }
+                    try { Silhouettes.compute(frames) } catch (e: Throwable) { null }
                 } else null
                 val colorSource = photoSource()
                 val onProgress = { msg: String, p: Float ->
@@ -1553,7 +1553,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         val cbShineCol = check("11. Give shiny spots the skin colour back", dbgShineColour)
         val cbMatch = check("12. Even out colour between photos", dbgMatchPhotos)
         box.addView(TextView(this).apply {
-            text = "While a head is being previewed it rebuilds with these straight away. Back to the defaults (5 and 8 to 12 on, the rest off) when the app restarts."
+            text = "While a head is being previewed it rebuilds with these straight away. Back to the defaults (1, 5 and 8 to 12 on, the rest off) when the app restarts."
             textSize = 12f
             alpha = 0.7f
             setPadding(0, px(6), 0, 0)
@@ -1598,7 +1598,12 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
 
     private fun previewText(result: ScanResult?): String {
         val style = if (postIndex() == 0) "No post process" else POST_PROCESSES[postIndex()]
-        val detailNote = when (detailUsed) { true -> "Sharp photo used for the face. "; false -> "No sharp photo: the face is softer. "; null -> "" }
+        val detailNote = if (detailUsed == null && selfieInput == null) "" else {
+            val sides = selfie.sidesDone()
+            val got = listOfNotNull(if (detailUsed == true) "front" else null, if (sides[0]) "one side" else null, if (sides[1]) "other side" else null)
+            if (got.isEmpty()) "No sharp photos lined up: the face is softer. "
+            else "Sharp photos used (${got.size} of 3): ${got.joinToString(", ")}. "
+        }
         val rearNote = if (rearInput != null) rearProblem?.let { "Plain depth scan, not a head: $it Scan again.\n" } ?: "" else ""
         return "Preview · ${result?.triangleCount ?: 0} triangles · ${result?.textureSize ?: 0}px texture · $style\n" + rearNote + detailNote +
             "Drag to spin, pinch to zoom. " +

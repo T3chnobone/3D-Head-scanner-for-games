@@ -258,7 +258,8 @@ class HeadScanPipeline(private val settings: ScanSettings = ScanSettings()) {
                     if (s.wholeHeadPhoto && (l < 0 || l == SkinLabels.FACE_SKIN || l == SkinLabels.BODY_SKIN))
                         w = q * (1f - head.hairColorAmount(x, y, z))       // a chosen hairstyle stays on top
                     if (s.photoHair && l == SkinLabels.HAIR) w = q
-                    w * (1f - head.lockCover(x, y, z))
+                    // Not on the ears: the photo's ear rarely lines up with the head model's ear (they keep their own skin).
+                    w * (1f - head.lockCover(x, y, z)) * (1f - head.onEar(x, y, z))
                 }
                 photoT = pt; photoMap = pm
             }
@@ -427,6 +428,9 @@ class HeadScanPipeline(private val settings: ScanSettings = ScanSettings()) {
         }
         if (s.style == HeadStyle.GOLDENEYE_SOURCE) {
             baker.bakeShading(texture, SourceStyle.vertexOcclusion(mesh, normals), SourceStyle::shade)
+            // Fresh padding first: the sharpening reads a few texels past each island's edge, and stale padding
+            // there left a dark line along every seam.
+            baker.refreshPadding(texture, passes = 8)
             SourceStyle.grade(texture, s.textureSize)
         }
         baker.refreshPadding(texture)

@@ -42,6 +42,9 @@ class SelfieCapture(private val workDir: File, private val saveJpeg: (ByteArray,
     /** Set when the head is turned to a side that has no sharp still yet: (side, the tracked view to line up with). */
     @Volatile var sideShotRequest: Pair<Int, Keyframe>? = null
 
+    /** Which sides (one way, the other way) have a sharp still. */
+    fun sidesDone(): BooleanArray = sideDone.copyOf()
+
     fun sideShotResult(side: Int, shot: Keyframe?) {
         if (shot != null) { sideShots.add(shot); sideDone[side] = true } else sideTries[side]++
     }
