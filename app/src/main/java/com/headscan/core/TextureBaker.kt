@@ -117,9 +117,17 @@ class TextureBaker(private val mesh: Mesh, private val normals: FloatArray, priv
      * so [rejectShine] can drop a view where the spot was shiny. Set before the first [addView].
      */
     var shineSamples = 0
-        set(v) { field = v; sampW = if (v > 0) FloatArray(texelIndex.size * v) else null; sampC = if (v > 0) IntArray(texelIndex.size * v) else null }
+        set(v) {
+            field = v
+            sampW = if (v > 0) FloatArray(texelIndex.size * v) else null
+            sampC = if (v > 0) IntArray(texelIndex.size * v) else null
+            sampV = if (v > 0) ShortArray(texelIndex.size * v) else null
+        }
     private var sampW: FloatArray? = null
     private var sampC: IntArray? = null
+    private var sampV: ShortArray? = null
+    /** Number of views added so far (the index of the next one). */
+    private var viewCount = 0
 
     /** Segmenter class of each texel from its best photo (see [SkinLabels]); -1 = none. */
     private val bestLabel = ByteArray(texelIndex.size) { -1 }
@@ -141,6 +149,7 @@ class TextureBaker(private val mesh: Mesh, private val normals: FloatArray, priv
      */
     fun addView(kf: Keyframe, image: RgbImage, occlusionTolerance: Float = 0.03f, minCos: Float = 0.2f, quality: Float = 1f,
                 labels: SkinLabels? = null) {
+        val viewIndex = viewCount++
         val m = kf.worldToCam
         val ci = kf.colorIntrinsics.scaledTo(image.width, image.height)
         val di = kf.depthIntrinsics
@@ -193,7 +202,7 @@ class TextureBaker(private val mesh: Mesh, private val normals: FloatArray, priv
                 var lo = o
                 for (j in o + 1 until o + k) if (sw[j] < sw[lo]) lo = j
                 if (wt > sw[lo]) {
-                    sw[lo] = wt
+                    sw[lo] = wt; sampV!![lo] = viewIndex.toShort()
                     sampC!![lo] = (0xFF shl 24) or (rgb[0].toInt().coerceIn(0, 255) shl 16) or (rgb[1].toInt().coerceIn(0, 255) shl 8) or rgb[2].toInt().coerceIn(0, 255)
                 }
             }
@@ -237,6 +246,84 @@ class TextureBaker(private val mesh: Mesh, private val normals: FloatArray, priv
      * Produces the final ARGB texture (row 0 = top). Unseen texels get [fillColor] at their position
      * (or the mean seen colour), gaps are dilated.
      */
+    /**
+     * Evens out brightness and colour between the photos: each photo (camera exposure, white balance, the sharp
+     * still photo's different processing) gets one gain per colour channel, solved so that where two photos see the
+     * same spot they agree. The texture is then rebuilt from the corrected photos, so the patches where one photo
+     * hands over to the next no longer show. Needs [shineSamples] > 0 before the views were added. Returns the gains
+     * (3 per view) or null.
+     */
+    fun matchViews(): FloatArray? {
+        val sw = sampW ?: return null; val sc = sampC ?: return null; val sv = sampV ?: return null
+        val k = shineSamples; val nv = viewCount
+        if (nv < 2) return null
+        val logG = Array(3) { DoubleArray(nv) }
+        // Pairs: (view a, view b, per-channel log(colour a / colour b), weight), from texels two good views share.
+        val pa = IntList(); val pb = IntList(); val pr = ArrayList<FloatArray>(); val pw = ArrayList<Float>()
+        val stride = max(1, texelIndex.size / 60000)
+        for (t in texelIndex.indices step stride) {
+            val o = t * k
+            var maxW = 0f
+            for (j in 0 until k) if (sw[o + j] > maxW) maxW = sw[o + j]
+            if (maxW <= 1e-30f) continue
+            for (a in 0 until k) for (b in a + 1 until k) {
+                val wa = sw[o + a]; val wb = sw[o + b]
+                if (wa < maxW * 1e-3f || wb < maxW * 1e-3f || sv[o + a] == sv[o + b]) continue
+                val ca = sc[o + a]; val cb = sc[o + b]
+                val r = FloatArray(3); var ok = true
+                for (ch in 0 until 3) {
+                    val sh = 16 - 8 * ch
+                    val x = (ca shr sh) and 255; val y = (cb shr sh) and 255
+                    if (x < 20 || y < 20 || x > 240 || y > 240) { ok = false; break }
+                    r[ch] = kotlin.math.ln(x.toFloat() / y)
+                }
+                if (!ok) continue
+                pa.add(sv[o + a].toInt()); pb.add(sv[o + b].toInt()); pr.add(r)
+                pw.add(kotlin.math.sqrt(min(wa, wb) / maxW))
+            }
+        }
+        if (pa.size < 500) return null
+        // Solve log gains by repeated averaging (Gauss-Seidel), with the average gain held at 1. Big disagreements
+        // (shine, a misaligned photo) count less.
+        val sum = DoubleArray(nv); val wsum = DoubleArray(nv)
+        repeat(30) {
+            for (ch in 0 until 3) {
+                java.util.Arrays.fill(sum, 0.0); java.util.Arrays.fill(wsum, 0.0)
+                val g = logG[ch]
+                for (i in 0 until pa.size) {
+                    val a = pa.data[i]; val b = pb.data[i]
+                    // Want g[a] + log ca = g[b] + log cb.
+                    val res = pr[i][ch] + g[a] - g[b]
+                    val w = pw[i] / (1.0 + (res / 0.15) * (res / 0.15))
+                    sum[a] += w * (g[b] - pr[i][ch]); wsum[a] += w
+                    sum[b] += w * (g[a] + pr[i][ch]); wsum[b] += w
+                }
+                for (v in 0 until nv) if (wsum[v] > 0) g[v] = 0.5 * g[v] + 0.5 * sum[v] / wsum[v]
+                val mean = (0 until nv).filter { wsum[it] > 0 }.map { g[it] }.average()
+                for (v in 0 until nv) g[v] = (g[v] - mean).coerceIn(-0.4, 0.4)
+            }
+        }
+        val gains = FloatArray(nv * 3) { kotlin.math.exp(logG[it % 3][it / 3]).toFloat() }
+        // Correct the kept samples and rebuild each texel's colour from them.
+        for (t in texelIndex.indices) {
+            val o = t * k
+            var r = 0.0; var gg = 0.0; var b = 0.0; var ws = 0.0
+            for (j in 0 until k) {
+                val w = sw[o + j]; if (w <= 0f) continue
+                val v = sv[o + j].toInt(); val c = sc[o + j]
+                val nr = (((c shr 16) and 255) * gains[3 * v]).toInt().coerceIn(0, 255)
+                val ng = (((c shr 8) and 255) * gains[3 * v + 1]).toInt().coerceIn(0, 255)
+                val nb = ((c and 255) * gains[3 * v + 2]).toInt().coerceIn(0, 255)
+                sc[o + j] = (0xFF shl 24) or (nr shl 16) or (ng shl 8) or nb
+                r += nr * w; gg += ng * w; b += nb * w; ws += w
+            }
+            if (ws <= 1e-30) continue
+            val wt = accW[t]
+            accR[t] = (r / ws).toFloat() * wt; accG[t] = (gg / ws).toFloat() * wt; accB[t] = (b / ws).toFloat() * wt
+        }
+        return gains
+    }
+
     /**
      * Multi-view shine removal. Shine (specular reflection) moves with the camera; skin colour doesn't. For each
      * texel, among the views that count (weight within 1e-4 of the best, i.e. similar view quality), a view much

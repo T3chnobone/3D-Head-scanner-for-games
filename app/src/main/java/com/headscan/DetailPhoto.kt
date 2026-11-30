@@ -35,7 +35,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 object DetailPhoto {
     private const val TIMEOUT_MS = 9000L
     private const val MAX_SIDE = 2600
-    const val PRIORITY = 1.1f
+    const val PRIORITY = 1.35f   // the sharp photo wins on the front of the face
 
     class Shot(val jpeg: ByteArray, /** Clockwise rotation the camera already applied to the pixels, vs the sensor. */ val appliedRotation: Int)
 

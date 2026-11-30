@@ -64,6 +64,8 @@ data class ScanSettings(
     val lightingSH9: Boolean = true,
     /** Debug 11: single-photo shine clean-up gives shine the surrounding skin's colour back. */
     val shineColour: Boolean = true,
+    /** Debug 12: even out brightness and colour between the photos before blending them. */
+    val matchPhotos: Boolean = true,
 )
 
 /** Visual style of the generated head. */
@@ -365,20 +367,21 @@ class HeadScanPipeline(private val settings: ScanSettings = ScanSettings()) {
 
         // 4. UV atlas + texture bake
         progress("Baking texture", 0.55f)
-        // Game-style layout: big islands, with the face given about twice the texel density of the rest.
+        // Game-style layout: big islands. The photo face is where all the detail is, so it gets its own islands at
+        // about 3.5x the texel density of the painted scalp, back and neck (which are plain skin and lose nothing).
         val fNormals = MeshOps.faceNormals(mesh)
         val ca = kotlin.math.cos(frontAngle); val sa = kotlin.math.sin(frontAngle)
-        val atlas = ChartAtlas.build(mesh, s.textureSize, frontAngle) { f ->
+        val faceTri = if (hairFill != null) BooleanArray(mesh.faceCount) { f ->
+            var m = 0f
+            for (k in 0 until 3) { val v = mesh.faces[3 * f + k]; m += hairFill.head.faceMask(mesh.positions[3 * v], mesh.positions[3 * v + 1], mesh.positions[3 * v + 2]) }
+            m / 3f > 0.3f
+        } else null
+        val atlas = ChartAtlas.build(mesh, s.textureSize, frontAngle, isFace = faceTri?.let { ft -> { f: Int -> ft[f] } }) { f ->
             val nz = fNormals[3 * f] * sa + fNormals[3 * f + 2] * ca          // head-frame forward component
-            var imp = 1f + 0.5f * kotlin.math.max(0f, nz)
-            if (hairFill != null) {
-                val v0 = mesh.faces[3 * f]
-                if (hairFill.head.faceMask(mesh.positions[3 * v0], mesh.positions[3 * v0 + 1], mesh.positions[3 * v0 + 2]) > 0.3f) imp = 2f
-            }
-            imp
+            if (faceTri != null) { if (faceTri[f]) 3.5f else 1f } else 1f + 0.5f * kotlin.math.max(0f, nz)
         }
         val baker = TextureBaker(mesh, normals, atlas)
-        if (s.shineViews) baker.shineSamples = 4
+        if (s.shineViews || s.matchPhotos) baker.shineSamples = 4
         val quality = TextureBaker.qualities(keyframes)
         val segment = if (hairFill != null && (s.aiSkin || s.wholeHeadPhoto || s.photoHair)) AiModels.segment else null
         keyframes.forEachIndexed { i, kf ->
@@ -389,6 +392,10 @@ class HeadScanPipeline(private val settings: ScanSettings = ScanSettings()) {
                 try { SkinLabels.of(img, kf, segment) } catch (e: Exception) { null }
             } else null
             baker.addView(kf, img, quality = quality[i], labels = labels)
+        }
+        if (s.matchPhotos) {
+            progress("Matching photo colours", 0.85f)
+            baker.matchViews()
         }
         if (s.shineViews) {
             progress("Removing shine", 0.85f)

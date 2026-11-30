@@ -151,6 +151,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
     private var dbgShineViews = true
     private var dbgLightingSH9 = true
     private var dbgShineColour = true
+    private var dbgMatchPhotos = true
     /** Fix photo options (⋮ menu), off on each app start. */
     private var fixFacialHair = false
     /** Beard drop-down on the preview. */
@@ -181,6 +182,8 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
     private var pendingCheck: android.graphics.Bitmap? = null
     /** Rear scans: why the face couldn't be used (shown on the preview), or null. */
     @Volatile private var rearProblem: String? = null
+    /** Whether the last scan's sharp still photo was used (null = none was taken, e.g. Image mode). */
+    @Volatile private var detailUsed: Boolean? = null
     /** Last save format picked (remembered between runs). */
     private val saveFormatDefault get() = ScanExporter.Format.values()
         .getOrElse(getPreferences(MODE_PRIVATE).getInt("save_format", 0)) { ScanExporter.Format.OBJ }
@@ -725,14 +728,60 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         val frames = ArrayList(if (isSelfie) selfie.keyframes else keyframes)
         enterProcessing()
         if (anchorFresh && frames.isNotEmpty()) {
-            showStatus(if (isSelfie) "Taking a sharp photo – hold still and keep looking at the screen…" else "Taking a sharp photo – hold the phone still…")
-            DetailPhoto.capture(this, front = isSelfie, cameraId = arCameraId) { shot -> processCapture(frames, shot) }
+            takeDetailPhoto(frames, 1)
         } else {
             processCapture(frames, null)
         }
     }
 
-    private fun processCapture(frames: ArrayList<Keyframe>, shot: DetailPhoto.Shot?) {
+    /**
+     * Takes the sharp still photo and lines it up with the last tracked view. If it doesn't line up (the head or
+     * phone moved), it is taken again, up to [DETAIL_TRIES] times; then the person gets advice and can try again,
+     * carry on without it, or cancel back to the start.
+     */
+    private fun takeDetailPhoto(frames: ArrayList<Keyframe>, attempt: Int) {
+        val isSelfie = selfieMode
+        val hold = if (isSelfie) "hold still and keep looking at the screen" else "hold the phone still"
+        showStatus(if (attempt == 1) "Taking a sharp photo – $hold…"
+            else "The sharp photo didn't line up. Taking another ($attempt of $DETAIL_TRIES) – $hold, just like when you tapped Finish…")
+        DetailPhoto.capture(this, front = isSelfie, cameraId = arCameraId) { shot ->
+            lifecycleScope.launch(Dispatchers.Default) {
+                jpegWriter.submit(Runnable {}).get()   // the last tracked photo must be on disk to line up with
+                runOnUiThread { showStatus("Lining up the sharp photo…") }
+                val detail = if (shot == null) null else try { DetailPhoto.toKeyframe(shot, frames.last(), workDir) } catch (e: Throwable) { null }
+                withContext(Dispatchers.Main) {
+                    when {
+                        detail != null -> processCapture(frames, detail)
+                        attempt < DETAIL_TRIES -> takeDetailPhoto(frames, attempt + 1)
+                        else -> askDetailFailed(frames)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun askDetailFailed(frames: ArrayList<Keyframe>) {
+        val selfie = selfieMode
+        val advice = (if (selfie) "The sharp photo is what gives the face its detail (the scan photos are low resolution), " +
+            "but it couldn't be lined up with your scan.\n\nTo help:\n" +
+            "• Keep your head and the phone completely still for a second after tapping Finish.\n" +
+            "• Keep looking at the screen, with your whole face in view, as you were when you tapped Finish.\n"
+        else "The sharp photo couldn't be lined up with the scan.\n\nTo help:\n" +
+            "• Keep the phone completely still for a second after tapping Finish, pointing at the face.\n" +
+            "• Ask the person not to move.\n") +
+            "• Use bright, even light: in dim light the camera blurs the photo.\n\n" +
+            "Try again (get back into the same position first), carry on without it (a softer face), or cancel and start again."
+        AlertDialog.Builder(this)
+            .setTitle("The sharp photo didn't line up")
+            .setMessage(advice)
+            .setCancelable(false)
+            .setPositiveButton("Try again") { _, _ -> takeDetailPhoto(frames, 1) }
+            .setNeutralButton("Continue without it") { _, _ -> processCapture(frames, null, skippedDetail = true) }
+            .setNegativeButton("Cancel") { _, _ -> resetScan() }
+            .show()
+    }
+
+    private fun processCapture(frames: ArrayList<Keyframe>, detail: Keyframe?, skippedDetail: Boolean = false) {
         val isSelfie = selfieMode
         val center = if (isSelfie) FloatArray(3) else headCenter!!.copyOf()
         val faceVerts = if (isSelfie) selfie.averagedVertices() else null
@@ -741,18 +790,15 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
             faceOffsetZ = if (isSelfie) DEFAULT_FACE_Z else 0f, enhance = postEnhance, aiSkin = postAiSkin, matchHeadSkin = matchSkin,
             wholeHeadPhoto = dbgWholeHead, photoHair = dbgPhotoHair, realSkinFill = dbgRealSkin, wideBlend = dbgWideBlend, mirrorFace = dbgMirrorFace,
             skinScatter = dbgScatter, skinTint = dbgTint, beard = editBeard, continueFacialHair = fixFacialHair,
-            earOwnSkin = dbgEarSkin, shineViews = dbgShineViews, lightingSH9 = dbgLightingSH9, shineColour = dbgShineColour)
+            earOwnSkin = dbgEarSkin, shineViews = dbgShineViews, lightingSH9 = dbgLightingSH9, shineColour = dbgShineColour, matchPhotos = dbgMatchPhotos)
         lastSettings = settings
         showStatus("Building 3D model…")
         lifecycleScope.launch(Dispatchers.Default) {
             try {
                 jpegWriter.submit(Runnable {}).get()   // wait for pending JPEG writes
-                var detailNote = ""
-                if (shot != null) {
-                    runOnUiThread { showStatus("Lining up the sharp photo…") }
-                    val detail = try { DetailPhoto.toKeyframe(shot, frames.last(), workDir) } catch (e: Throwable) { null }
-                    if (detail != null) frames.add(detail) else detailNote = " (sharp photo skipped: it didn't line up)"
-                }
+                var detailNote = if (skippedDetail) " (without the sharp photo)" else ""
+                if (detail != null) frames.add(detail)
+                detailUsed = if (detail != null) true else if (skippedDetail) false else null
                 selfieInput = if (isSelfie && faceVerts != null && faceTris != null) Triple(frames, faceVerts, faceTris) else null
                 rearInput = if (!isSelfie) Pair(frames, center) else null
                 // Selfie mode: the person's outline in each photo, to measure the head.
@@ -834,7 +880,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
             skinTint = dbgTint,
             beard = editBeard,
             continueFacialHair = fixFacialHair,
-            earOwnSkin = dbgEarSkin, shineViews = dbgShineViews, lightingSH9 = dbgLightingSH9, shineColour = dbgShineColour,
+            earOwnSkin = dbgEarSkin, shineViews = dbgShineViews, lightingSH9 = dbgLightingSH9, shineColour = dbgShineColour, matchPhotos = dbgMatchPhotos,
         )
         state = State.PROCESSING
         actionButton.isEnabled = false
@@ -1130,7 +1176,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
             enhance = postEnhance, aiSkin = postAiSkin, matchHeadSkin = matchSkin,
             wholeHeadPhoto = dbgWholeHead, photoHair = dbgPhotoHair, realSkinFill = dbgRealSkin, wideBlend = dbgWideBlend, mirrorFace = dbgMirrorFace,
             skinScatter = dbgScatter, skinTint = dbgTint, beard = editBeard, continueFacialHair = fixFacialHair,
-            earOwnSkin = dbgEarSkin, shineViews = dbgShineViews, lightingSH9 = dbgLightingSH9, shineColour = dbgShineColour)
+            earOwnSkin = dbgEarSkin, shineViews = dbgShineViews, lightingSH9 = dbgLightingSH9, shineColour = dbgShineColour, matchPhotos = dbgMatchPhotos)
         lastSettings = settings
         lifecycleScope.launch(Dispatchers.Default) {
             try {
@@ -1228,7 +1274,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
             skinTint = dbgTint,
             beard = editBeard,
             continueFacialHair = fixFacialHair,
-            earOwnSkin = dbgEarSkin, shineViews = dbgShineViews, lightingSH9 = dbgLightingSH9, shineColour = dbgShineColour,
+            earOwnSkin = dbgEarSkin, shineViews = dbgShineViews, lightingSH9 = dbgLightingSH9, shineColour = dbgShineColour, matchPhotos = dbgMatchPhotos,
         )
         editDirty = false
         actionButton.isEnabled = false
@@ -1458,8 +1504,9 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         val cbShineViews = check("9. Remove shine using the other photos", dbgShineViews)
         val cbSH9 = check("10. Stronger lighting removal (9-term, on the 3D face)", dbgLightingSH9)
         val cbShineCol = check("11. Give shiny spots the skin colour back", dbgShineColour)
+        val cbMatch = check("12. Even out colour between photos", dbgMatchPhotos)
         box.addView(TextView(this).apply {
-            text = "While a head is being previewed it rebuilds with these straight away. Back to the defaults (5, 8, 9, 10 and 11 on, the rest off) when the app restarts."
+            text = "While a head is being previewed it rebuilds with these straight away. Back to the defaults (5 and 8 to 12 on, the rest off) when the app restarts."
             textSize = 12f
             alpha = 0.7f
             setPadding(0, px(6), 0, 0)
@@ -1476,12 +1523,13 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                     cbSkin.isChecked != dbgRealSkin || cbBlend.isChecked != dbgWideBlend || cbMirror.isChecked != dbgMirrorFace ||
                     cbScatter.isChecked != dbgScatter || cbTint.isChecked != dbgTint || cbFacialHair.isChecked != fixFacialHair ||
                     cbEar.isChecked != dbgEarSkin || cbShineViews.isChecked != dbgShineViews || cbSH9.isChecked != dbgLightingSH9 ||
-                    cbShineCol.isChecked != dbgShineColour
+                    cbShineCol.isChecked != dbgShineColour || cbMatch.isChecked != dbgMatchPhotos
                 dbgWholeHead = cbWhole.isChecked; dbgPhotoHair = cbHair.isChecked
                 dbgRealSkin = cbSkin.isChecked; dbgWideBlend = cbBlend.isChecked; dbgMirrorFace = cbMirror.isChecked
                 dbgScatter = cbScatter.isChecked; dbgTint = cbTint.isChecked
                 fixFacialHair = cbFacialHair.isChecked; dbgEarSkin = cbEar.isChecked
                 dbgShineViews = cbShineViews.isChecked; dbgLightingSH9 = cbSH9.isChecked; dbgShineColour = cbShineCol.isChecked
+                dbgMatchPhotos = cbMatch.isChecked
                 if (changed && state == State.PREVIEW) markDirty()
             }
             .setNegativeButton("Cancel", null)
@@ -1503,8 +1551,9 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
 
     private fun previewText(result: ScanResult?): String {
         val style = if (postIndex() == 0) "No post process" else POST_PROCESSES[postIndex()]
+        val detailNote = when (detailUsed) { true -> "Sharp photo used for the face. "; false -> "No sharp photo: the face is softer. "; null -> "" }
         val rearNote = if (rearInput != null) rearProblem?.let { "Plain depth scan, not a head: $it Scan again.\n" } ?: "" else ""
-        return "Preview · ${result?.triangleCount ?: 0} triangles · ${result?.textureSize ?: 0}px texture · $style\n" + rearNote +
+        return "Preview · ${result?.triangleCount ?: 0} triangles · ${result?.textureSize ?: 0}px texture · $style\n" + rearNote + detailNote +
             "Drag to spin, pinch to zoom. " +
             (if (selfieInput != null) headSizeText(result) + "Change the hairstyle or style and the head updates by itself. " +
                 "The side sliders change hair colour and tone. " else "Pick a post process and the head updates by itself. ") +
@@ -1536,6 +1585,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         pendingCheck?.recycle(); pendingCheck = null
         selfieInput = null
         rearInput = null
+        detailUsed = null
         previewView.onPause()
         previewView.visibility = View.GONE
         surfaceView.visibility = View.VISIBLE
@@ -1611,6 +1661,8 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         /** Preview Post process list, in [postIndex] order. */
         private val POST_PROCESSES = listOf("None", "GoldenEye: Source style", "AI sharpen (Real-ESRGAN)", "AI denoise (Real-ESRGAN)", "AI skin detection")
         private const val REQUEST_CAMERA = 1
+        /** Sharp-photo attempts before asking the person what to do. */
+        private const val DETAIL_TRIES = 3
         private const val IMAGE_HINT = "Image mode: tap Choose photo and pick a clear, well-lit picture of one face looking at the camera. " +
             "The face comes from the picture; the rest of the head is predicted by the head-shape model."
         private const val COVERAGE_BINS = 24

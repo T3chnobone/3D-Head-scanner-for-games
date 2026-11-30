@@ -34,6 +34,8 @@ class SyntheticScanTest {
     var sideLight = false
     /** When true, the skin is shiny: a sharp white highlight from the side light that moves with the camera. */
     var shiny = false
+    /** When true, each photo has its own exposure and white balance (like a phone camera adjusting as you move). */
+    var exposureJitter = false
 
     fun trueColor(px: Float, py: Float, pz: Float): IntArray {
         if (skinMode) {
@@ -133,6 +135,13 @@ class SyntheticScanTest {
                     val hl = sqrt(hx * hx + hy * hy + hz * hz); hx /= hl; hy /= hl; hz /= hl
                     val sp = Math.pow(max(0f, gx * hx + gy * hy + gz * hz).toDouble(), 80.0).toFloat() * 170f
                     for (k in 0..2) col[k] = (col[k] + sp).toInt().coerceIn(0, 255)
+                }
+                if (exposureJitter) {
+                    val h = name.hashCode()
+                    val e = 0.8f + 0.4f * ((h and 255) / 255f)
+                    val wb = 0.08f * ((((h shr 8) and 255) / 255f) - 0.5f)
+                    col[0] = (col[0] * e * (1f + wb)).toInt().coerceIn(0, 255); col[1] = (col[1] * e).toInt().coerceIn(0, 255)
+                    col[2] = (col[2] * e * (1f - wb)).toInt().coerceIn(0, 255)
                 }
                 (0xFF shl 24) or (col[0] shl 16) or (col[1] shl 8) or col[2]
             } else 0xFF202020.toInt()
@@ -289,6 +298,36 @@ class SyntheticScanTest {
             sideLight = true
             selfie(1500, hair = HairStyle.NONE, offset = FloatArray(3), outName = "side_lit")
         } finally { skinMode = false; sideLight = false; images.clear() }
+    }
+
+    /** Photos with different exposure / white balance: matching them takes the patchwork out of the face. */
+    @Test
+    fun photoColoursMatched() {
+        skinMode = true
+        try {
+            val plain: (ScanSettings) -> ScanSettings = { it.copy(matchPhotos = false) }
+            val even = selfie(1500, hair = HairStyle.NONE, outName = "exposure_even", tweak = plain)
+            images.clear(); exposureJitter = true
+            val off = selfie(1500, hair = HairStyle.NONE, outName = "exposure_jitter_off", tweak = plain)
+            images.clear()
+            val on = selfie(1500, hair = HairStyle.NONE, outName = "exposure_jitter_on")
+            // Patchiness: texel-to-texel jumps in brightness (neighbours from different photos), compared to the even photos.
+            fun rough(tex: IntArray): Double {
+                val n = 1024; var sum = 0.0; var cnt = 0
+                fun l(c: Int) = 0.299 * ((c shr 16) and 255) + 0.587 * ((c shr 8) and 255) + 0.114 * (c and 255)
+                for (y in 0 until n) for (x in 0 until n - 1) {
+                    val a = tex[y * n + x]; val b = tex[y * n + x + 1]
+                    if (a == even.texture[y * n + x] && b == even.texture[y * n + x + 1]) continue
+                    sum += kotlin.math.abs(l(a) - l(b)); cnt++
+                }
+                return sum / kotlin.math.max(1, cnt)
+            }
+            fun err(tex: IntArray): Double { var s = 0.0; for (i in tex.indices) { val a = tex[i]; val b = even.texture[i]
+                s += kotlin.math.abs(((a shr 8) and 255) - ((b shr 8) and 255)) }; return s / tex.size }
+            println("exposure: roughness off ${"%.2f".format(rough(off.texture))}, on ${"%.2f".format(rough(on.texture))}; " +
+                "mean error vs even photos off ${"%.2f".format(err(off.texture))}, on ${"%.2f".format(err(on.texture))}")
+            assertTrue(rough(on.texture) < rough(off.texture), "less patchy")
+        } finally { skinMode = false; exposureJitter = false; images.clear() }
     }
 
     /** Shiny skin: the shine fixes (other photos, 9-term lighting, colour back) bring the texture closer to matte skin. */

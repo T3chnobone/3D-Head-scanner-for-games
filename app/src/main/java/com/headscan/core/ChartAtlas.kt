@@ -27,7 +27,7 @@ object ChartAtlas {
      * @param frontAngle yaw that turns the mesh into the head frame (+Z = face), as in [MeshOps.transformToHeadFrame].
      * @param importance per-face texel-density weight (linear); e.g. 1.8 on the face, 1 elsewhere.
      */
-    fun build(mesh: Mesh, size: Int, frontAngle: Float = 0f, importance: (Int) -> Float = { 1f }): UvAtlas {
+    fun build(mesh: Mesh, size: Int, frontAngle: Float = 0f, isFace: ((Int) -> Boolean)? = null, importance: (Int) -> Float = { 1f }): UvAtlas {
         val fc = mesh.faceCount
         val p = mesh.positions
         val c = cos(frontAngle); val s = sin(frontAngle)
@@ -58,10 +58,12 @@ object ChartAtlas {
             var best = 0; var bd = -2f
             for ((k, d) in dirs.withIndex()) {
                 // A slight preference for the front so the whole face lands in one island.
-                val dot = fn[3 * f] * d[0] + fn[3 * f + 1] * d[1] + fn[3 * f + 2] * d[2] + (if (k == 0) 0.12f else 0f)
+                val face = isFace?.invoke(f) == true
+                val dot = fn[3 * f] * d[0] + fn[3 * f + 1] * d[1] + fn[3 * f + 2] * d[2] + (if (k == 0) (if (face) 0.25f else 0.12f) else 0f)
                 if (dot > bd) { bd = dot; best = k }
             }
-            label[f] = best
+            // The face gets islands of its own, so its higher texel density isn't shared with the scalp or neck.
+            label[f] = best + (if (isFace?.invoke(f) == true) 100 else 0)
         }
         // Connected components of same-label faces (sharing an edge).
         val edgeFaces = HashMap<Long, IntList>()
@@ -94,7 +96,7 @@ object ChartAtlas {
                     }
                 }
             }
-            val d = dirs[label[seed]]
+            val d = dirs[label[seed] % 100]
             makeChart(members.toArray(), d, mesh, hp, area, importance, charts, loose)
         }
         // Faces that would overlap inside their island get their own little island.
