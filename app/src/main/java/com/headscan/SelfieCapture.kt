@@ -35,9 +35,21 @@ class SelfieCapture(private val workDir: File, private val saveJpeg: (ByteArray,
     private var up = false
     private var down = false
 
+    /** Sharp full-resolution stills of each side of the face (left, right), lined up with a tracked view. */
+    val sideShots = ArrayList<Keyframe>()
+    private val sideDone = BooleanArray(2)
+    private val sideTries = IntArray(2)
+    /** Set when the head is turned to a side that has no sharp still yet: (side, the tracked view to line up with). */
+    @Volatile var sideShotRequest: Pair<Int, Keyframe>? = null
+
+    fun sideShotResult(side: Int, shot: Keyframe?) {
+        if (shot != null) { sideShots.add(shot); sideDone[side] = true } else sideTries[side]++
+    }
+
     fun reset() {
         keyframes.clear(); dirs.clear(); vertexSum = null; vertexCount = 0; triangles = null
         coverage.fill(false); lastMs = 0; sideA = false; sideB = false; up = false; down = false
+        sideShots.clear(); sideDone.fill(false); sideTries.fill(0); sideShotRequest = null
     }
 
     fun findFace(session: Session): AugmentedFace? =
@@ -77,6 +89,10 @@ class SelfieCapture(private val workDir: File, private val saveJpeg: (ByteArray,
             if (yaw > 35) sideB = true
             if (pitch < -12) up = true      // camera below the face = chin up
             if (pitch > 12) down = true
+            // Turned about half way to one side, looking level: take a sharp still of that side of the face.
+            val side = if (yaw in -50.0..-25.0) 0 else if (yaw in 25.0..50.0) 1 else -1
+            if (side >= 0 && kotlin.math.abs(pitch) < 12 && !sideDone[side] && sideTries[side] < SIDE_TRIES && sideShotRequest == null)
+                sideShotRequest = side to keyframes.last()
             val bin = ((yaw + 60) / 120 * YAW_BINS).toInt()
             if (bin in 0 until YAW_BINS) coverage[bin] = true
         }
@@ -95,6 +111,7 @@ class SelfieCapture(private val workDir: File, private val saveJpeg: (ByteArray,
         if (!down) missing.add("tilt your chin down")
         if (missing.isEmpty()) sb.append("All angles captured. Look straight at the screen and tap Finish – a full-resolution photo is taken then.")
         else sb.append("Keep the phone still and slowly ").append(missing.joinToString(", then ")).append('.')
+        if (!(sideDone[0] && sideDone[1])) sb.append("\nWhen you're turned part way, the app pauses for a second to take a sharp photo of that side: hold still.")
         return sb.toString()
     }
 
@@ -138,5 +155,6 @@ class SelfieCapture(private val workDir: File, private val saveJpeg: (ByteArray,
         private const val MIN_INTERVAL_MS = 200L
         private const val MAX_KEYFRAMES = 40
         const val MIN_KEYFRAMES = 6
+        private const val SIDE_TRIES = 2
     }
 }

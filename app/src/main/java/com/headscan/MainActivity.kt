@@ -474,6 +474,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                     return
                 }
                 hint(selfie.update(s, frame))
+                selfie.sideShotRequest?.let { req -> if (!sideShotBusy) { sideShotBusy = true; runOnUiThread { takeSideShot(req.first, req.second) } } }
                 if (selfie.keyframes.size != before) {
                     val snapshot = selfie.coverage.copyOf()
                     val count = selfie.keyframes.size
@@ -717,6 +718,50 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         statusText.postDelayed({ if (finishRequested.compareAndSet(true, false)) finishCapture(false) }, 1500)
     }
 
+    @Volatile private var sideShotBusy = false
+
+    /**
+     * Selfie mode, mid-scan: the head is turned to one side. Tracking is paused for about a second while the normal
+     * camera takes a full-resolution still, which is lined up with the tracked view [anchor] taken just before.
+     */
+    private fun takeSideShot(side: Int, anchor: Keyframe) {
+        if (state != State.CAPTURING || !selfieMode) { sideShotBusy = false; selfie.sideShotRequest = null; return }
+        actionButton.isEnabled = false
+        surfaceView.onPause()
+        session?.pause()
+        showStatus("Hold still – taking a sharp photo of this side of your face…")
+        DetailPhoto.capture(this, front = true, cameraId = arCameraId) { shot ->
+            lifecycleScope.launch(Dispatchers.Default) {
+                jpegWriter.submit(Runnable {}).get()
+                val kf = if (shot == null) null else try { DetailPhoto.toKeyframe(shot, anchor, workDir, "detail_side$side.jpg") } catch (e: Throwable) { null }
+                withContext(Dispatchers.Main) {
+                    selfie.sideShotResult(side, kf)
+                    selfie.sideShotRequest = null
+                    if (state != State.CAPTURING) { sideShotBusy = false; return@withContext }
+                    showStatus(if (kf != null) "Got it. Carry on turning slowly." else "That sharp photo didn't line up; it will try again next time you turn this way.")
+                    resumeTracking(0)
+                }
+            }
+        }
+    }
+
+    /** Restarts ARCore after a sharp photo; the camera can take a moment to be released, so it retries. */
+    private fun resumeTracking(attempt: Int) {
+        if (state != State.CAPTURING) { sideShotBusy = false; return }
+        try {
+            session?.resume()
+        } catch (e: CameraNotAvailableException) {
+            if (attempt < 15) { statusText.postDelayed({ resumeTracking(attempt + 1) }, 200); return }
+            sideShotBusy = false
+            showStatus("The camera didn't come back. Tap Finish to build with what was captured.")
+            actionButton.isEnabled = selfie.keyframes.size >= SelfieCapture.MIN_KEYFRAMES
+            return
+        }
+        surfaceView.onResume()
+        actionButton.isEnabled = selfie.keyframes.size >= SelfieCapture.MIN_KEYFRAMES
+        sideShotBusy = false
+    }
+
     /** @param anchorFresh the last keyframe was taken just now, so the detail photo can be lined up with it. */
     private fun finishCapture(anchorFresh: Boolean) {
         if (state != State.CAPTURING) return
@@ -798,6 +843,8 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                 jpegWriter.submit(Runnable {}).get()   // wait for pending JPEG writes
                 var detailNote = if (skippedDetail) " (without the sharp photo)" else ""
                 if (detail != null) frames.add(detail)
+                // Sharp stills of the sides of the face, taken mid-scan (after the detail photo is lined up with the last view).
+                if (isSelfie) frames.addAll(selfie.sideShots)
                 detailUsed = if (detail != null) true else if (skippedDetail) false else null
                 selfieInput = if (isSelfie && faceVerts != null && faceTris != null) Triple(frames, faceVerts, faceTris) else null
                 rearInput = if (!isSelfie) Pair(frames, center) else null
@@ -1585,6 +1632,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         pendingCheck?.recycle(); pendingCheck = null
         selfieInput = null
         rearInput = null
+        sideShotBusy = false
         detailUsed = null
         previewView.onPause()
         previewView.visibility = View.GONE

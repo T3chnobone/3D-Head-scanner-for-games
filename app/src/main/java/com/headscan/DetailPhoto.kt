@@ -104,13 +104,13 @@ object DetailPhoto {
      * keyframe with the anchor's pose, or null if it can't be matched (e.g. the phone or head moved).
      * Runs on a background thread.
      */
-    fun toKeyframe(shot: Shot, anchor: Keyframe, workDir: File): Keyframe? {
+    fun toKeyframe(shot: Shot, anchor: Keyframe, workDir: File, fileName: String = "detail.jpg"): Keyframe? {
         val still = decodeStill(shot) ?: return null
         val anchorImg = decodeScaled(anchor.colorRef, 640) ?: return null
         val reg = ImageRegistration.register(anchorImg, still) ?: return null
         ImageRegistration.applyGain(still, reg.gain)
         val intr = reg.stillIntrinsics(anchor.colorIntrinsics, anchorImg.width, anchorImg.height, still.width, still.height)
-        val file = File(workDir, "detail.jpg")
+        val file = File(workDir, fileName)
         val bmp = Bitmap.createBitmap(still.argb, still.width, still.height, Bitmap.Config.ARGB_8888)
         FileOutputStream(file).use { bmp.compress(Bitmap.CompressFormat.JPEG, 95, it) }
         bmp.recycle()
