@@ -112,6 +112,15 @@ class TextureBaker(private val mesh: Mesh, private val normals: FloatArray, priv
 
     val texelCount get() = texelIndex.size
 
+    /**
+     * Multi-view shine removal: when > 0, the best [shineSamples] views of each texel are kept (weight and colour)
+     * so [rejectShine] can drop a view where the spot was shiny. Set before the first [addView].
+     */
+    var shineSamples = 0
+        set(v) { field = v; sampW = if (v > 0) FloatArray(texelIndex.size * v) else null; sampC = if (v > 0) IntArray(texelIndex.size * v) else null }
+    private var sampW: FloatArray? = null
+    private var sampC: IntArray? = null
+
     /** Segmenter class of each texel from its best photo (see [SkinLabels]); -1 = none. */
     private val bestLabel = ByteArray(texelIndex.size) { -1 }
 
@@ -178,6 +187,16 @@ class TextureBaker(private val mesh: Mesh, private val normals: FloatArray, priv
             if (d == 0f && kf.depthWidth > 1) wt *= 0.3f
             wt = max(wt, 1e-30f)
             accR[t] += rgb[0] * wt; accG[t] += rgb[1] * wt; accB[t] += rgb[2] * wt; accW[t] += wt
+            val sw = sampW
+            if (sw != null) {
+                val k = shineSamples; val o = t * k
+                var lo = o
+                for (j in o + 1 until o + k) if (sw[j] < sw[lo]) lo = j
+                if (wt > sw[lo]) {
+                    sw[lo] = wt
+                    sampC!![lo] = (0xFF shl 24) or (rgb[0].toInt().coerceIn(0, 255) shl 16) or (rgb[1].toInt().coerceIn(0, 255) shl 8) or rgb[2].toInt().coerceIn(0, 255)
+                }
+            }
         }
     }
 
@@ -218,6 +237,53 @@ class TextureBaker(private val mesh: Mesh, private val normals: FloatArray, priv
      * Produces the final ARGB texture (row 0 = top). Unseen texels get [fillColor] at their position
      * (or the mean seen colour), gaps are dilated.
      */
+    /**
+     * Multi-view shine removal. Shine (specular reflection) moves with the camera; skin colour doesn't. For each
+     * texel, among the views that count (weight within 1e-4 of the best, i.e. similar view quality), a view much
+     * brighter than the others is a highlight: it is faded out and the colour comes from the views without it.
+     * Returns how many texels changed. Needs [shineSamples] > 0 before the views were added.
+     */
+    fun rejectShine(where: (Float, Float, Float) -> Boolean = { _, _, _ -> true }): Int {
+        val sw = sampW ?: return 0; val sc = sampC ?: return 0
+        val k = shineSamples
+        var changed = 0
+        val lum = FloatArray(k); val sorted = FloatArray(k)
+        for (t in texelIndex.indices) {
+            val o = t * k
+            var maxW = 0f
+            for (j in 0 until k) if (sw[o + j] > maxW) maxW = sw[o + j]
+            if (maxW <= 1e-30f) continue
+            var m = 0
+            for (j in 0 until k) {
+                val w = sw[o + j]
+                if (w >= maxW * 1e-4f && w > 0f) {
+                    val c = sc[o + j]
+                    lum[j] = 0.299f * ((c shr 16) and 255) + 0.587f * ((c shr 8) and 255) + 0.114f * (c and 255)
+                    sorted[m++] = lum[j]
+                } else lum[j] = -1f
+            }
+            if (m < 2) continue
+            if (!where(texelPos[3 * t], texelPos[3 * t + 1], texelPos[3 * t + 2])) continue
+            java.util.Arrays.sort(sorted, 0, m)
+            val ref = max(8f, sorted[(m - 1) / 2])     // lower median: robust to one shiny view
+            var r = 0.0; var g = 0.0; var b = 0.0; var wsum = 0.0; var penalised = false
+            for (j in 0 until k) {
+                if (lum[j] < 0f) continue
+                val over = lum[j] / ref - 1.15f
+                val pen = if (over > 0f) { penalised = true; kotlin.math.exp(-(over / 0.12f) * (over / 0.12f)) } else 1f
+                val w = (sw[o + j] * pen).toDouble()
+                val c = sc[o + j]
+                r += ((c shr 16) and 255) * w; g += ((c shr 8) and 255) * w; b += (c and 255) * w; wsum += w
+            }
+            if (!penalised || wsum <= 1e-30) continue
+            // Replace the blend with the shine-free one, keeping the texel's overall weight.
+            val wt = accW[t]
+            accR[t] = (r / wsum).toFloat() * wt; accG[t] = (g / wsum).toFloat() * wt; accB[t] = (b / wsum).toFloat() * wt
+            changed++
+        }
+        return changed
+    }
+
     fun finish(fillColor: ((Float, Float, Float) -> Int)? = null, overrideColor: ((Float, Float, Float, Int?, Int) -> Int?)? = null): IntArray {
         val out = IntArray(size * size)
         val filled = BooleanArray(size * size)
@@ -408,34 +474,51 @@ class TextureBaker(private val mesh: Mesh, private val normals: FloatArray, priv
     /**
      * Takes the lighting out of the photo on the face (where [amount] > 0), leaving flat, even skin colour:
      *  1. Fits how each colour channel's brightness follows the surface direction (a soft light from one side and
-     *     its colour, first-order spherical harmonics) over plain skin ([use]) and divides it out.
+     *     its colour, first-order spherical harmonics; with [secondOrder] the full 9-term model, which also takes
+     *     a light from above plus fill, or two lights) over plain skin ([use]) and divides it out.
      *  2. Evens out the large shadows left over that direction can't explain (e.g. under the brows and nose).
-     *  3. Tones down shiny highlights.
+     *  3. Tones down shiny highlights; with [shineColour] their washed-out colour is also given back the colour of
+     *     the skin around them (shine is the light's colour, not the skin's).
      */
-    fun removeLighting(texture: IntArray, amount: FloatArray, targetLuma: Float, use: (Float, Float, Float) -> Boolean) {
-        val ata = Array(4) { DoubleArray(4) }
-        val atb = Array(3) { DoubleArray(4) }
+    fun removeLighting(texture: IntArray, amount: FloatArray, targetLuma: Float, secondOrder: Boolean = false, shineColour: Boolean = false,
+                       use: (Float, Float, Float) -> Boolean) {
+        val nb = if (secondOrder) 9 else 4
+        fun basis(nx: Float, ny: Float, nz: Float, out: DoubleArray) {
+            out[0] = 1.0; out[1] = nx.toDouble(); out[2] = ny.toDouble(); out[3] = nz.toDouble()
+            if (nb > 4) {
+                out[4] = (nx * ny).toDouble(); out[5] = (nx * nz).toDouble(); out[6] = (ny * nz).toDouble()
+                out[7] = (nx * nx - ny * ny).toDouble(); out[8] = (3f * nz * nz - 1f).toDouble()
+            }
+        }
+        val ata = Array(nb) { DoubleArray(nb) }
+        val atb = Array(3) { DoubleArray(nb) }
+        val bv = DoubleArray(9)
         var count = 0
         for (t in texelIndex.indices) {
             val i = texelIndex[t]
             if (amount[i] < 0.8f) continue
             val x = texelPos[3 * t]; val y = texelPos[3 * t + 1]; val z = texelPos[3 * t + 2]
             if (!use(x, y, z)) continue
-            val b = doubleArrayOf(1.0, texelNrm[3 * t].toDouble(), texelNrm[3 * t + 1].toDouble(), texelNrm[3 * t + 2].toDouble())
+            basis(texelNrm[3 * t], texelNrm[3 * t + 1], texelNrm[3 * t + 2], bv)
             val c = texture[i]
             val rgb = doubleArrayOf(((c shr 16) and 255).toDouble(), ((c shr 8) and 255).toDouble(), (c and 255).toDouble())
-            for (r in 0 until 4) { for (k in 0 until 4) ata[r][k] += b[r] * b[k]; for (ch in 0 until 3) atb[ch][r] += b[r] * rgb[ch] }
+            for (r in 0 until nb) { for (k in 0 until nb) ata[r][k] += bv[r] * bv[k]; for (ch in 0 until 3) atb[ch][r] += bv[r] * rgb[ch] }
             count++
         }
         if (count >= 200) {
-            for (r in 0 until 4) ata[r][r] += count * 1e-3      // a little damping
-            val coef = Array(3) { ch -> solve4(ata, atb[ch]) }
+            // A little damping; more on the second-order terms, so they only take real lighting (a face only covers
+            // half the directions, and they could otherwise soak up real colour such as rosy cheeks).
+            for (r in 0 until nb) ata[r][r] += count * (if (r < 4) 1e-3 else 2e-2)
+            val coef = Array(3) { ch -> solveN(ata, atb[ch]) }
+            fun shadeOf(cf: DoubleArray, nx: Float, ny: Float, nz: Float): Double {
+                basis(nx, ny, nz, bv); var v = 0.0; for (r in 0 until nb) v += cf[r] * bv[r]; return v
+            }
             // Average shading per channel over the fitted skin, so the overall brightness and colour are kept.
             val mean = DoubleArray(3)
             for (t in texelIndex.indices) {
                 val i = texelIndex[t]
                 if (amount[i] < 0.8f || !use(texelPos[3 * t], texelPos[3 * t + 1], texelPos[3 * t + 2])) continue
-                for (ch in 0 until 3) mean[ch] += coef[ch][0] + coef[ch][1] * texelNrm[3 * t] + coef[ch][2] * texelNrm[3 * t + 1] + coef[ch][3] * texelNrm[3 * t + 2]
+                for (ch in 0 until 3) mean[ch] += shadeOf(coef[ch], texelNrm[3 * t], texelNrm[3 * t + 1], texelNrm[3 * t + 2])
             }
             for (ch in 0 until 3) mean[ch] /= count
             // Correction per texel, smoothed a little so small misfits at sharp edges (nose, face outline) don't
@@ -448,8 +531,7 @@ class TextureBaker(private val mesh: Mesh, private val normals: FloatArray, priv
                 if (amount[i] <= 0.05f) continue
                 val nx = texelNrm[3 * t]; val ny = texelNrm[3 * t + 1]; val nz = texelNrm[3 * t + 2]
                 for (ch in 0 until 3) {
-                    val cf = coef[ch]
-                    val shade = cf[0] + cf[1] * nx + cf[2] * ny + cf[3] * nz
+                    val shade = shadeOf(coef[ch], nx, ny, nz)
                     ratio[ch][i] = (mean[ch] / max(shade, 0.25 * mean[ch])).toFloat().coerceIn(0.6f, 1.8f)
                 }
                 has[i] = 1f
@@ -480,19 +562,58 @@ class TextureBaker(private val mesh: Mesh, private val normals: FloatArray, priv
             lum[i] = 0.299f * ((c shr 16) and 255) + 0.587f * ((c shr 8) and 255) + 0.114f * (c and 255)
             wt[i] = 1f
         }
-        val r = max(3, size / 128)
+        // With [shineColour], a wider neighbourhood too, so broad shine (a whole shiny forehead) is caught.
+        val r = if (shineColour) max(6, size / 48) else max(3, size / 128)
         val bl = blur(FloatArray(n) { lum[it] * wt[it] }, r); val bw = blur(wt, r)
+        // Local skin colour (chromaticity) around each texel, for giving shine its colour back.
+        val chroma = if (shineColour) Array(3) { ch ->
+            val sh = 16 - 8 * ch
+            blur(FloatArray(n) { if (wt[it] > 0f) ((texture[it] shr sh) and 255).toFloat() else 0f }, r)
+        } else null
         for (i in 0 until n) {
             if (amount[i] <= 0.05f || bw[i] < 0.3f || lum[i] <= 0f) continue
             val local = bl[i] / bw[i]
-            val cap = local * 1.1f
+            val cap = local * (if (shineColour) 1.06f else 1.1f)
             if (lum[i] <= cap) continue
-            val target = cap + (lum[i] - cap) * 0.3f
+            val target = cap + (lum[i] - cap) * (if (shineColour) 0.2f else 0.3f)
             val k = 1f + (target / lum[i] - 1f) * amount[i]
             val c = texture[i]
+            if (chroma != null) {
+                // Shine amount 0..1: how far above the surrounding skin it is.
+                val spec = ((lum[i] / local - 1.06f) / 0.2f).coerceIn(0f, 1f) * amount[i]
+                val lr = chroma[0][i]; val lg = chroma[1][i]; val lb = chroma[2][i]
+                val ll = max(1f, 0.299f * lr + 0.587f * lg + 0.114f * lb)
+                var out = 0xFF shl 24
+                for (ch in 0 until 3) {
+                    val sh = 16 - 8 * ch
+                    val own = ((c shr sh) and 255) * k
+                    val skin = (if (ch == 0) lr else if (ch == 1) lg else lb) / ll * target
+                    out = out or ((own + (skin - own) * spec).toInt().coerceIn(0, 255) shl sh)
+                }
+                texture[i] = out
+                continue
+            }
             fun ch(sh: Int) = (((c shr sh) and 255) * k).toInt().coerceIn(0, 255)
             texture[i] = (0xFF shl 24) or (ch(16) shl 16) or (ch(8) shl 8) or ch(0)
         }
+    }
+
+    private fun solveN(a0: Array<DoubleArray>, b0: DoubleArray): DoubleArray {
+        val n = b0.size
+        val a = Array(n) { a0[it].copyOf() }; val b = b0.copyOf()
+        for (col in 0 until n) {
+            var piv = col
+            for (r in col + 1 until n) if (kotlin.math.abs(a[r][col]) > kotlin.math.abs(a[piv][col])) piv = r
+            val tr = a[col]; a[col] = a[piv]; a[piv] = tr
+            val tb = b[col]; b[col] = b[piv]; b[piv] = tb
+            if (kotlin.math.abs(a[col][col]) < 1e-12) continue
+            for (r in 0 until n) if (r != col) {
+                val f = a[r][col] / a[col][col]
+                for (k in col until n) a[r][k] -= f * a[col][k]
+                b[r] -= f * b[col]
+            }
+        }
+        return DoubleArray(n) { if (kotlin.math.abs(a[it][it]) < 1e-12) 0.0 else b[it] / a[it][it] }
     }
 
     private fun solve4(a0: Array<DoubleArray>, b0: DoubleArray): DoubleArray {

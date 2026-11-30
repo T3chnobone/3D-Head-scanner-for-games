@@ -58,6 +58,12 @@ data class ScanSettings(
     val continueFacialHair: Boolean = false,
     /** Debug, selfie mode: ears keep their own skin (no head skin pattern, beard or face colour on them). */
     val earOwnSkin: Boolean = true,
+    /** Debug 9: multi-view shine removal (a view where a spot was shiny is dropped for that spot). */
+    val shineViews: Boolean = true,
+    /** Debug 10: 9-term (second-order spherical harmonics) lighting removal on the 3D face. */
+    val lightingSH9: Boolean = true,
+    /** Debug 11: single-photo shine clean-up gives shine the surrounding skin's colour back. */
+    val shineColour: Boolean = true,
 )
 
 /** Visual style of the generated head. */
@@ -372,6 +378,7 @@ class HeadScanPipeline(private val settings: ScanSettings = ScanSettings()) {
             imp
         }
         val baker = TextureBaker(mesh, normals, atlas)
+        if (s.shineViews) baker.shineSamples = 4
         val quality = TextureBaker.qualities(keyframes)
         val segment = if (hairFill != null && (s.aiSkin || s.wholeHeadPhoto || s.photoHair)) AiModels.segment else null
         keyframes.forEachIndexed { i, kf ->
@@ -382,6 +389,10 @@ class HeadScanPipeline(private val settings: ScanSettings = ScanSettings()) {
                 try { SkinLabels.of(img, kf, segment) } catch (e: Exception) { null }
             } else null
             baker.addView(kf, img, quality = quality[i], labels = labels)
+        }
+        if (s.shineViews) {
+            progress("Removing shine", 0.85f)
+            baker.rejectShine()
         }
         hairFill?.prepare(baker)
         val texture = if (hairFill != null) baker.finish(
@@ -440,7 +451,7 @@ class HeadScanPipeline(private val settings: ScanSettings = ScanSettings()) {
         val sk = hf.skin
         val skinLuma = 0.299f * ((sk shr 16) and 255) + 0.587f * ((sk shr 8) and 255) + 0.114f * (sk and 255)
         // Take the lighting out of the photo: plain skin only for the fit (not eyes, brows, lips or hair).
-        baker.removeLighting(texture, faceAmt, skinLuma) { x, y, z ->
+        baker.removeLighting(texture, faceAmt, skinLuma, secondOrder = settings.lightingSH9, shineColour = settings.shineColour) { x, y, z ->
             !head.isDetailArea(x, y, z) && head.hairColorAmount(x, y, z) < 0.05f && y < head.maxY - 0.02f && hf.isSkin(x, y, z)
         }
         if (settings.mirrorFace) baker.mirrorWeakSide(texture, (head.minX + head.maxX) / 2) { x, y, z -> smoothstep(0.35f, 0.75f, head.faceMask(x, y, z)) }

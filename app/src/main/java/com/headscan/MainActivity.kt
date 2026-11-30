@@ -148,6 +148,9 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
     private var dbgScatter = false
     private var dbgTint = false
     private var dbgEarSkin = true
+    private var dbgShineViews = true
+    private var dbgLightingSH9 = true
+    private var dbgShineColour = true
     /** Fix photo options (⋮ menu), off on each app start. */
     private var fixFacialHair = false
     /** Beard drop-down on the preview. */
@@ -738,7 +741,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
             faceOffsetZ = if (isSelfie) DEFAULT_FACE_Z else 0f, enhance = postEnhance, aiSkin = postAiSkin, matchHeadSkin = matchSkin,
             wholeHeadPhoto = dbgWholeHead, photoHair = dbgPhotoHair, realSkinFill = dbgRealSkin, wideBlend = dbgWideBlend, mirrorFace = dbgMirrorFace,
             skinScatter = dbgScatter, skinTint = dbgTint, beard = editBeard, continueFacialHair = fixFacialHair,
-            earOwnSkin = dbgEarSkin)
+            earOwnSkin = dbgEarSkin, shineViews = dbgShineViews, lightingSH9 = dbgLightingSH9, shineColour = dbgShineColour)
         lastSettings = settings
         showStatus("Building 3D model…")
         lifecycleScope.launch(Dispatchers.Default) {
@@ -831,7 +834,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
             skinTint = dbgTint,
             beard = editBeard,
             continueFacialHair = fixFacialHair,
-            earOwnSkin = dbgEarSkin,
+            earOwnSkin = dbgEarSkin, shineViews = dbgShineViews, lightingSH9 = dbgLightingSH9, shineColour = dbgShineColour,
         )
         state = State.PROCESSING
         actionButton.isEnabled = false
@@ -1127,7 +1130,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
             enhance = postEnhance, aiSkin = postAiSkin, matchHeadSkin = matchSkin,
             wholeHeadPhoto = dbgWholeHead, photoHair = dbgPhotoHair, realSkinFill = dbgRealSkin, wideBlend = dbgWideBlend, mirrorFace = dbgMirrorFace,
             skinScatter = dbgScatter, skinTint = dbgTint, beard = editBeard, continueFacialHair = fixFacialHair,
-            earOwnSkin = dbgEarSkin)
+            earOwnSkin = dbgEarSkin, shineViews = dbgShineViews, lightingSH9 = dbgLightingSH9, shineColour = dbgShineColour)
         lastSettings = settings
         lifecycleScope.launch(Dispatchers.Default) {
             try {
@@ -1225,7 +1228,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
             skinTint = dbgTint,
             beard = editBeard,
             continueFacialHair = fixFacialHair,
-            earOwnSkin = dbgEarSkin,
+            earOwnSkin = dbgEarSkin, shineViews = dbgShineViews, lightingSH9 = dbgLightingSH9, shineColour = dbgShineColour,
         )
         editDirty = false
         actionButton.isEnabled = false
@@ -1284,8 +1287,26 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         AlertDialog.Builder(this)
             .setTitle("Discard this scan?")
             .setMessage("The model will not be saved.")
-            .setPositiveButton("Discard") { _, _ -> resetScan() }
+            .setPositiveButton("Discard") { _, _ -> resetScan(); showShineTip() }
             .setNegativeButton("Keep", null)
+            .show()
+    }
+
+    /** After a discard: how to stop shine on the skin at capture time (cross-polarised light). */
+    private fun showShineTip() {
+        val prefs = getPreferences(MODE_PRIVATE)
+        if (prefs.getBoolean("hide_shine_tip", false)) return
+        AlertDialog.Builder(this)
+            .setTitle("Tip: no more shiny skin")
+            .setMessage("Shine on the forehead, nose and cheeks is light bouncing straight off the skin, and it ends up " +
+                "painted into the texture.\n\nThe way scanning studios stop it is cross-polarised light:\n" +
+                "1. Put a linear polariser sheet over a ring light (or lamp).\n" +
+                "2. Hold a linear polariser filter over the phone's camera lens.\n" +
+                "3. Turn the lens filter until the shine on the skin disappears (about 90° to the light's sheet).\n\n" +
+                "Polariser film and clip-on phone filters are cheap online. Without them, use soft, even light from in " +
+                "front (a window on a cloudy day) and dab oily skin with a tissue before scanning.")
+            .setPositiveButton("OK", null)
+            .setNegativeButton("Don't show again") { _, _ -> prefs.edit().putBoolean("hide_shine_tip", true).apply() }
             .show()
     }
 
@@ -1434,8 +1455,11 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         val cbScatter = check("6. Real skin in random pieces (no repeats)", dbgScatter)
         val cbTint = check("7. Natural skin colour variation", dbgTint)
         val cbEar = check("8. Ears keep their own skin", dbgEarSkin)
+        val cbShineViews = check("9. Remove shine using the other photos", dbgShineViews)
+        val cbSH9 = check("10. Stronger lighting removal (9-term, on the 3D face)", dbgLightingSH9)
+        val cbShineCol = check("11. Give shiny spots the skin colour back", dbgShineColour)
         box.addView(TextView(this).apply {
-            text = "While a head is being previewed it rebuilds with these straight away. Back to the defaults (5 and 8 on, the rest off) when the app restarts."
+            text = "While a head is being previewed it rebuilds with these straight away. Back to the defaults (5, 8, 9, 10 and 11 on, the rest off) when the app restarts."
             textSize = 12f
             alpha = 0.7f
             setPadding(0, px(6), 0, 0)
@@ -1451,11 +1475,13 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                 val changed = cbWhole.isChecked != dbgWholeHead || cbHair.isChecked != dbgPhotoHair ||
                     cbSkin.isChecked != dbgRealSkin || cbBlend.isChecked != dbgWideBlend || cbMirror.isChecked != dbgMirrorFace ||
                     cbScatter.isChecked != dbgScatter || cbTint.isChecked != dbgTint || cbFacialHair.isChecked != fixFacialHair ||
-                    cbEar.isChecked != dbgEarSkin
+                    cbEar.isChecked != dbgEarSkin || cbShineViews.isChecked != dbgShineViews || cbSH9.isChecked != dbgLightingSH9 ||
+                    cbShineCol.isChecked != dbgShineColour
                 dbgWholeHead = cbWhole.isChecked; dbgPhotoHair = cbHair.isChecked
                 dbgRealSkin = cbSkin.isChecked; dbgWideBlend = cbBlend.isChecked; dbgMirrorFace = cbMirror.isChecked
                 dbgScatter = cbScatter.isChecked; dbgTint = cbTint.isChecked
                 fixFacialHair = cbFacialHair.isChecked; dbgEarSkin = cbEar.isChecked
+                dbgShineViews = cbShineViews.isChecked; dbgLightingSH9 = cbSH9.isChecked; dbgShineColour = cbShineCol.isChecked
                 if (changed && state == State.PREVIEW) markDirty()
             }
             .setNegativeButton("Cancel", null)

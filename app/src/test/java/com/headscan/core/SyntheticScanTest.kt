@@ -32,6 +32,8 @@ class SyntheticScanTest {
     var skinMode = false
     /** When true, the synthetic person is lit by a strong light from one side (to test de-lighting). */
     var sideLight = false
+    /** When true, the skin is shiny: a sharp white highlight from the side light that moves with the camera. */
+    var shiny = false
 
     fun trueColor(px: Float, py: Float, pz: Float): IntArray {
         if (skinMode) {
@@ -121,6 +123,16 @@ class SyntheticScanTest {
                     val lam = max(0f, -0.6f * gx + 0.5f * gy + 0.62f * gz)
                     val k = 0.35f + 0.85f * lam
                     col[0] = (col[0] * k * 1.05f).toInt().coerceIn(0, 255); col[1] = (col[1] * k).toInt().coerceIn(0, 255); col[2] = (col[2] * k * 0.9f).toInt().coerceIn(0, 255)
+                }
+                if (shiny) {
+                    val px = cam[12] + dx * t; val py = cam[13] + dy * t; val pz = cam[14] + dz * t; val e = 0.001f
+                    var gx = sdf(px + e, py, pz) - sdf(px - e, py, pz); var gy = sdf(px, py + e, pz) - sdf(px, py - e, pz); var gz = sdf(px, py, pz + e) - sdf(px, py, pz - e)
+                    val gl = sqrt(gx * gx + gy * gy + gz * gz); gx /= gl; gy /= gl; gz /= gl
+                    // Blinn-Phong: half-way between the light and the view direction.
+                    var hx = -0.6f / 0.997f - dx; var hy = 0.5f / 0.997f - dy; var hz = 0.62f / 0.997f - dz
+                    val hl = sqrt(hx * hx + hy * hy + hz * hz); hx /= hl; hy /= hl; hz /= hl
+                    val sp = Math.pow(max(0f, gx * hx + gy * hy + gz * hz).toDouble(), 80.0).toFloat() * 170f
+                    for (k in 0..2) col[k] = (col[k] + sp).toInt().coerceIn(0, 255)
                 }
                 (0xFF shl 24) or (col[0] shl 16) or (col[1] shl 8) or col[2]
             } else 0xFF202020.toInt()
@@ -277,6 +289,30 @@ class SyntheticScanTest {
             sideLight = true
             selfie(1500, hair = HairStyle.NONE, offset = FloatArray(3), outName = "side_lit")
         } finally { skinMode = false; sideLight = false; images.clear() }
+    }
+
+    /** Shiny skin: the shine fixes (other photos, 9-term lighting, colour back) bring the texture closer to matte skin. */
+    @Test
+    fun shineRemoved() {
+        skinMode = true; sideLight = true
+        try {
+            val off: (ScanSettings) -> ScanSettings = { it.copy(shineViews = false, lightingSH9 = false, shineColour = false) }
+            val matte = selfie(1500, hair = HairStyle.NONE, outName = "matte_fixes_off", tweak = off)
+            images.clear(); shiny = true
+            val before = selfie(1500, hair = HairStyle.NONE, outName = "shiny_fixes_off", tweak = off)
+            images.clear()
+            val after = selfie(1500, hair = HairStyle.NONE, outName = "shiny_fixes_on")
+            fun lum(c: Int) = 0.299f * ((c shr 16) and 255) + 0.587f * ((c shr 8) and 255) + 0.114f * (c and 255)
+            var eb = 0.0; var ea = 0.0; var hotB = 0; var hotA = 0
+            for (i in matte.texture.indices) {
+                val m = lum(matte.texture[i]); val b = lum(before.texture[i]); val a = lum(after.texture[i])
+                if (b - m > 15f) { hotB++; eb += b - m; ea += kotlin.math.max(0f, a - m) }
+                if (a - m > 15f) hotA++
+            }
+            println("shine: texels >15 brighter than matte: before $hotB, after $hotA; excess before ${eb.toInt()}, after ${ea.toInt()}")
+            assertTrue(hotB > 200, "the test highlight shows in the texture")
+            assertTrue(ea < 0.5 * eb, "shine mostly removed")
+        } finally { skinMode = false; sideLight = false; shiny = false; images.clear() }
     }
 
     /** The AI post-process options run with stand-in nets (x4 nearest upscale, a colour-based segmenter). */
