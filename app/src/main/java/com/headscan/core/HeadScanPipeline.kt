@@ -301,7 +301,7 @@ class HeadScanPipeline(private val settings: ScanSettings = ScanSettings()) {
         }
 
         /** Hair colour with a fine strand pattern: front-to-back on top, downward on the sides. */
-        private fun hairAt(x: Float, y: Float, z: Float): Int {
+        fun hairAt(x: Float, y: Float, z: Float): Int {
             val lx = x - head.headCx; val lz = z - head.headCz
             val u = ((y - head.headCy) / 0.08f).coerceIn(0f, 1f)
             // Short hair: strands front-to-back on top, downward on the sides.
@@ -619,11 +619,23 @@ class HeadScanPipeline(private val settings: ScanSettings = ScanSettings()) {
             val hairs = (0.2f + 1.3f * clump * clump).coerceAtMost(1.15f)
             val k = (shadow * d + (hairMix - shadow) * d * grain * hairs * (0.55f + 0.45f * d)).coerceIn(0f, 0.97f)
             val tone = 0.7f + 0.3f * grain * (1.2f - 0.4f * clump)
-            // Up at the sideburn the beard takes the head hair's colour, so beard and hair join without a change.
+            // Up at the sideburn the beard and the hair are one layer: the beard tops up the hair already painted there
+            // to the sideburn's full amount, in the hair's own colour and grain, instead of adding a second, different
+            // layer on top (two half-strength layers left a lighter line where they overlapped).
             val sb = if (hasHair) head.sideburnBlend(x, y, z) else 0f
+            val kk: Float; val hairCol: Int
+            if (sb > 0f) {
+                val full = head.shortHairAmount(x, y, z)
+                val have = head.hairColorAmount(x, y, z)
+                val want = if (full > 0f) full * kotlin.math.min(1f, d + have / full) else 0f
+                val topUp = if (want > have && have < 0.999f) (want - have) / (1f - have) else 0f
+                kk = k + (topUp - k) * sb
+                hairCol = hf.hairAt(x, y, z)
+            } else { kk = k; hairCol = 0 }
             fun ch(sh: Int, bc: Int): Int {
-                val hc = bc + (((hf.hair shr sh) and 255) - bc) * sb
-                return (((c shr sh) and 255) * (1f - k) + hc * tone * k).toInt().coerceIn(0, 255)
+                val beardC = bc * tone
+                val hc = beardC + (((hairCol shr sh) and 255) - beardC) * sb
+                return (((c shr sh) and 255) * (1f - kk) + hc * kk).toInt().coerceIn(0, 255)
             }
             (0xFF shl 24) or (ch(16, cr) shl 16) or (ch(8, cg) shl 8) or ch(0, cb)
         }

@@ -1,5 +1,6 @@
 package com.headscan.core
 
+
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.exp
@@ -491,13 +492,42 @@ class SelfieHead(
     /** 0 below the sideburn's end .. 1 above it: hair fades out over this as the beard fades in over 1 - this. */
     private fun sideburnFade(y: Float) = smoothstep(sideburnBottom - 0.012f * earScale, sideburnBottom + 0.012f * earScale, y)
 
+    /** Radius used to turn angles around the head into distances along its surface. */
+    private val arcR get() = (rx + rz) / 2
+    /** Angle of the ear around the head's vertical axis, from straight ahead. */
+    private val earAngle: Float by lazy { kotlin.math.atan2(earSkullX + 0.008f * earScale, earZ - headCz) }
+
+    /**
+     * Distance along the side of the head in front of the ear's centre (metres): about 0 at the ear, growing towards
+     * the face, negative behind the ear. Sideburns and beards are both placed with it, so their edges agree.
+     */
+    fun aheadOfEar(x: Float, z: Float): Float = (earAngle - abs(kotlin.math.atan2(x - headCx, z - headCz))) * arcR
+
+    /** Back edge shared by sideburns and beards: just in front of the ear. */
+    private fun earFrontEdge(a: Float) = smoothstep(0.006f * earScale, 0.016f * earScale, a)
+
     /** 0..1 the strip of the side of the head just in front of the ear, where sideburns grow. */
     private fun sideburnStrip(x: Float, z: Float): Float {
-        val s = earScale
-        val dz = (z - earZ) / s
-        val along = smoothstep(0.0f, 0.014f, dz) * (1f - smoothstep(0.028f, 0.045f, dz))
-        val side = smoothstep(earSkullX - 0.035f * s, earSkullX - 0.02f * s, abs(x - headCx))
-        return along * side
+        val a = aheadOfEar(x, z)
+        return earFrontEdge(a) * (1f - smoothstep(0.032f * earScale, 0.046f * earScale, a))
+    }
+
+    /** Full amount of hair colour a sideburn has for the chosen style (before it fades out at its end). */
+    fun shortHairAmount(x: Float, y: Float, z: Float): Float = when (hairStyle) {
+        HairStyle.BUZZ -> (0.8f * shortHairGrain(x, y, z)).coerceIn(0f, 0.95f)
+        HairStyle.SIDE_PART, HairStyle.SPIKY -> 1f
+        else -> 0f
+    }
+
+    /**
+     * Bottom of the fitted head model's ear lobes (null without the model's ear points). The jaw runs up from its
+     * angle to just under the lobe, so this is where the beard's lower edge ends by the ear.
+     */
+    private val earLobeY: Float? by lazy {
+        val e = earPoints ?: return@lazy null
+        var lo = Float.MAX_VALUE
+        for (k in e.ear.indices) if (e.ear[k]) lo = min(lo, e.pts[3 * k + 1])
+        if (lo == Float.MAX_VALUE) null else lo
     }
 
     /** Sideburn hair for short styles: from the hairline down to [sideburnBottom], fading out over the last 1.5 cm. */
@@ -609,6 +639,7 @@ class SelfieHead(
     private val namedPoints = verts.size / 3 in 468..478
     private fun px(i: Int) = verts[3 * i]
     private fun py(i: Int) = verts[3 * i + 1]
+    private fun pz(i: Int) = verts[3 * i + 2]
 
     /** Lips from the face mesh: centre, half width and half height (mouth corners 61 / 291, lip top 0, lip bottom 17). */
     private val lips: FloatArray? = if (!namedPoints) null else floatArrayOf(
@@ -764,6 +795,10 @@ class SelfieHead(
      */
     fun beardZone(x: Float, y: Float, z: Float, neckReach: Float, soft: Float = 0.005f, jawWeighted: Boolean = false): Float {
         val s = earScale
+        if (earLobeY != null) {
+            val zone = modelBeardZone(x, y, z, neckReach, soft, jawWeighted)
+            return if (zone <= 0f) 0f else zone * (1f - onEar(x, y, z))
+        }
         val behind = smoothstep(earZ - 0.002f * s, earZ + 0.01f * s, z)
         if (behind <= 0f) return 0f
         val ear = onEar(x, y, z)
@@ -801,6 +836,104 @@ class SelfieHead(
         // The beard runs up in front of the ear to meet the sideburn, overlapping its faded end.
         val sb = sideburnStrip(x, z) * (1f - sideburnFade(y)) * bottom
         return max(behind * top * bottom * lipsW * jawW, sb) * (1f - ear)
+    }
+
+    /**
+     * [beardZone] on the fitted head model. Placed around the head by distance ahead of the ear (the same measure the
+     * sideburns use), so: the back edge is just in front of the real ear; the top edge is exactly the sideburn's end by
+     * the ear (the beard fades in as the sideburn fades out), rising to above the mouth corners and to under the nose;
+     * the bottom edge follows the model's own jawline, then runs down the neck by [neckReach].
+     */
+    /**
+     * Face landmarks the beard is placed from (build frame): mouth corners, jaw angles (x, y, z each, minus side then
+     * plus side), chin and nose-base heights, and the lips' centre and half size. From the named face points when the
+     * face mesh has them, otherwise from typical proportions of the face.
+     */
+    private class BeardMarks(val cx: Float, val mouth: Array<FloatArray>, val jawAngle: Array<FloatArray>, val chinY: Float,
+                             val noseBaseY: Float, val lips: FloatArray)
+
+    private val beardMarks: BeardMarks by lazy {
+        if (namedPoints) {
+            val minus = if (px(291) > px(61)) 0 else 1
+            fun p(i: Int) = floatArrayOf(px(i), py(i), pz(i))
+            val m = if (minus == 0) arrayOf(p(61), p(291)) else arrayOf(p(291), p(61))
+            val j = if (minus == 0) arrayOf(p(172), p(397)) else arrayOf(p(397), p(172))
+            BeardMarks((px(61) + px(291)) / 2, m, j, py(152), py(2), lips!!)
+        } else {
+            val h = maxY - minY
+            val cx = (minX + maxX) / 2
+            fun surf(x: Float, y: Float) = faceSample(x, y)?.get(0) ?: (noseZ - 0.04f)
+            val my = minY + 0.21f * h
+            val m = arrayOf(floatArrayOf(cx - 0.22f * faceW, my, surf(cx - 0.22f * faceW, my)),
+                floatArrayOf(cx + 0.22f * faceW, my, surf(cx + 0.22f * faceW, my)))
+            val jy = minY + 0.12f * h
+            val j = arrayOf(floatArrayOf(cx - 0.42f * faceW, jy, surf(cx - 0.42f * faceW, jy)),
+                floatArrayOf(cx + 0.42f * faceW, jy, surf(cx + 0.42f * faceW, jy)))
+            BeardMarks(cx, m, j, minY, minY + 0.31f * h, floatArrayOf(cx, my + 0.003f * h, 0.22f * faceW, 0.04f * h))
+        }
+    }
+
+    /**
+     * [beardZone] on the fitted head model. Placed around the head by distance ahead of the ear (the same measure the
+     * sideburns use), so: the back edge is just in front of the real ear; the top edge is exactly the sideburn's end by
+     * the ear (the beard fades in as the sideburn fades out), rising to above the mouth corners and to under the nose;
+     * the bottom edge follows the jaw (face points from the chin to the jaw angle, then up to the model's ear lobe),
+     * then runs down the neck by [neckReach].
+     */
+    private fun modelBeardZone(x: Float, y: Float, z: Float, neckReach: Float, soft: Float, jawWeighted: Boolean): Float {
+        val s = earScale
+        val a = aheadOfEar(x, z)
+        val bm = beardMarks
+        val side = if (x >= bm.cx) 1 else 0
+        val jp = bm.jawAngle[side]
+        val aJa = aheadOfEar(jp[0], jp[2])
+        // Back edge: just in front of the ear (shared with the sideburn), then below the ear lobe along the back of the
+        // jaw, which slopes forward down to the jaw angle (an edge going straight down the neck looked cut off).
+        val lobeY = earLobeY ?: sideburnBottom
+        val down = ((lobeY - y) / (lobeY - jp[1]).coerceAtLeast(0.01f)).coerceIn(0f, 1.5f)
+        val edge = 0.006f * s + (aJa - 0.012f * s).coerceAtLeast(0f) * 0.75f * down
+        val back = smoothstep(edge, edge + (0.01f + 0.012f * down) * s, a)
+        if (back <= 0f) return 0f
+        val mc = bm.mouth[side]
+        val aMc = aheadOfEar(mc[0], mc[2])
+        val aMid = earAngle * arcR
+        val sbEnd = 0.04f * s
+        val underNose = bm.noseBaseY - 0.003f
+        val aboveCorner = mc[1] + 0.45f * (bm.noseBaseY - mc[1])
+        fun sm(t: Float) = t.coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
+        val upper = when {
+            a <= sbEnd -> sideburnBottom
+            a <= aMc -> sideburnBottom + (aboveCorner - sideburnBottom) * sm((a - sbEnd) / (aMc - sbEnd).coerceAtLeast(0.005f))
+            else -> aboveCorner + (underNose - aboveCorner) * sm((a - aMc) / (aMid - aMc).coerceAtLeast(0.005f))
+        }
+        // By the ear the top edge is the sideburn's own fade; towards the face it is the style's softness.
+        val t = smoothstep(sbEnd, aMc, a)
+        val lo = upper - (0.012f * s + (soft - 0.012f * s) * t)
+        val hi = upper + (0.012f * s + (0.004f - 0.012f * s) * t)
+        val top = 1f - smoothstep(lo, hi, y)
+        // Jawline: the face from the chin to the jaw angle, then up the back of the jaw to the head model's ear lobe.
+        // In front of the jaw angle the jaw height goes by how far across the face the point is (not by angle round
+        // the head, which would carry the chin's height out onto the sides of the neck).
+        val u = (abs(x - bm.cx) / abs(jp[0] - bm.cx).coerceAtLeast(0.01f)).coerceIn(0f, 1f)
+        val jaw = if (a >= aJa) {
+            bm.chinY + (jp[1] - bm.chinY) * u * u
+        } else {
+            // From the jaw angle up the back of the jaw to just under the ear lobe.
+            val lobe = min(earLobeY!! - 0.004f * s, sideburnBottom - 0.008f * s)
+            lobe + (jp[1] - lobe) * sm(a / aJa.coerceAtLeast(0.005f))
+        }
+        // Down the neck under the chin and jaw, but hardly at all under the ear (the neck there isn't beard).
+        val toEar = if (a >= aJa) 1f else sm(a / aJa.coerceAtLeast(0.005f))
+        val reach = neckReach * (0.15f + 0.85f * toEar)
+        val fade = (0.6f * soft + 0.012f) * (0.35f + 0.65f * toEar)
+        val bottom = smoothstep(jaw - reach - fade, jaw - reach + 0.004f, y)
+        // Thickest along the jaw and chin, as beards grow; even all the way up where it meets the sideburn.
+        val strip = sideburnStrip(x, z)
+        val jawW = if (jawWeighted) (0.6f + 0.4f * (1f - smoothstep(0.004f, 0.03f, abs(y - jaw)))).let { it + (1f - it) * strip } else 1f
+        val l = bm.lips
+        val lx = (x - l[0]) / (l[2] + 0.003f); val ly = (y - l[1]) / (l[3] + 0.002f)
+        val lipsW = if (z > noseZ - 0.05f) smoothstep(0.9f, 1.15f, sqrt(lx * lx + ly * ly)) else 1f
+        return back * top * bottom * lipsW * jawW
     }
 
     /** [beardZone] from typical proportions, when the face points can't be named. */
