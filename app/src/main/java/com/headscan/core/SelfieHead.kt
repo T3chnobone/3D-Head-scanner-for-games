@@ -469,7 +469,8 @@ class SelfieHead(
         }
         if (spikes.isNotEmpty() && spikesSdf(x, y, z) < 0.003f) return 1f
         if (extraHairSdf(x, y, z) < 0.004f && genericSdf(x, y, z) > 0.003f) return 1f - faceMask(x, y, z)
-        val c = scalpCoverage(x, y, z)
+        // Sideburns run down in front of the ear even where the scanned face reaches back that far.
+        val c = max(scalpCoverage(x, y, z), sideburnHair(x, y, z))
         if (c <= 0f) return 0f
         return when (hairStyle) {
             HairStyle.NONE -> 0f
@@ -483,6 +484,34 @@ class SelfieHead(
             else -> c
         }
     }
+
+    /** Where the sideburn ends: about level with the bottom of the ear opening. */
+    private val sideburnBottom get() = earY - 0.022f * earScale
+
+    /** 0..1 the strip of the side of the head just in front of the ear, where sideburns grow. */
+    private fun sideburnStrip(x: Float, z: Float): Float {
+        val s = earScale
+        val dz = (z - earZ) / s
+        val along = smoothstep(0.004f, 0.01f, dz) * (1f - smoothstep(0.03f, 0.042f, dz))
+        val side = smoothstep(earSkullX - 0.035f * s, earSkullX - 0.02f * s, abs(x - headCx))
+        return along * side
+    }
+
+    /** Sideburn hair for short styles: from the hairline down to [sideburnBottom], fading out over the last 1.5 cm. */
+    fun sideburnHair(x: Float, y: Float, z: Float): Float {
+        if (hairStyle != HairStyle.BUZZ && hairStyle != HairStyle.SIDE_PART && hairStyle != HairStyle.SPIKY) return 0f
+        val st = sideburnStrip(x, z)
+        if (st <= 0f) return 0f
+        return st * smoothstep(sideburnBottom - 0.004f * earScale, sideburnBottom + 0.012f * earScale, y) *
+            (1f - smoothstep(earY + 0.02f * earScale, earY + 0.04f * earScale, y))
+    }
+
+    /**
+     * 0..1 where a beard should take the head hair's colour: the sideburn, where the beard runs up to meet the hair,
+     * so the two join with no change of colour.
+     */
+    fun sideburnBlend(x: Float, y: Float, z: Float): Float =
+        sideburnStrip(x, z) * smoothstep(sideburnBottom - 0.025f * earScale, sideburnBottom + 0.004f * earScale, y)
 
     /** Buzz cut: very short, dense hair, a fine even texture rather than dots, thinning softly at the hairline. */
     private fun buzz(x: Float, y: Float, z: Float): Float {
@@ -761,7 +790,9 @@ class SelfieHead(
         val l = lips!!
         val lx = (x - l[0]) / (l[2] + 0.003f); val ly = (y - l[1]) / (l[3] + 0.002f)
         val lipsW = if (z > noseZ - 0.05f) smoothstep(0.9f, 1.15f, sqrt(lx * lx + ly * ly)) else 1f
-        return behind * top * bottom * lipsW * (1f - ear) * jawW
+        // The beard runs up in front of the ear to meet the sideburn, overlapping its faded end.
+        val sb = sideburnStrip(x, z) * (1f - smoothstep(sideburnBottom + 0.004f * s, sideburnBottom + 0.016f * s, y)) * bottom
+        return max(behind * top * bottom * lipsW * jawW, sb) * (1f - ear)
     }
 
     /** [beardZone] from typical proportions, when the face points can't be named. */
@@ -779,7 +810,8 @@ class SelfieHead(
         val bottom = smoothstep(jaw - neckReach - 0.012f, jaw - neckReach + 0.004f, y)
         val lx = ax / (1.12f * mouthHalf); val ly = (y - mouthY - 0.003f * h) / (0.04f * h)
         val lipsW = if (z > noseZ - 0.05f) smoothstep(0.85f, 1.15f, sqrt(lx * lx + ly * ly)) else 1f
-        return top * bottom * lipsW
+        val sb = sideburnStrip(x, z) * (1f - smoothstep(sideburnBottom + 0.004f * s, sideburnBottom + 0.016f * s, y)) * bottom
+        return max(top * bottom * lipsW, sb)
     }
 
     fun isDetailArea(x: Float, y: Float, z: Float): Boolean {

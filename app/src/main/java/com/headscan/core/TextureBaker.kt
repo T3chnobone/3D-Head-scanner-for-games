@@ -748,27 +748,38 @@ class TextureBaker(private val mesh: Mesh, private val normals: FloatArray, priv
     fun skinDetailPatch(texture: IntArray, where: (Float, Float, Float) -> Boolean, patch: Int = 40): FloatArray? {
         val ok = BooleanArray(size * size)
         for (t in texelIndex.indices) if (bestScore[t] > 0.3f && where(texelPos[3 * t], texelPos[3 * t + 1], texelPos[3 * t + 2])) ok[texelIndex[t]] = true
-        // find a fully-covered patch: scan candidates
-        var bx = -1; var by = -1
-        val step = 4
-        loop@ for (y in 0 until size - patch step step) for (x in 0 until size - patch step step) {
+        fun lum(x: Int, y: Int): Float {
+            val c = texture[y * size + x]
+            return 0.299f * ((c shr 16) and 255) + 0.587f * ((c shr 8) and 255) + 0.114f * (c and 255)
+        }
+        // Every fully-covered candidate patch; keep the plainest one. A patch with a crease, a shadow edge or a
+        // stray hair in it repeats all over the head as the same mark (it looked like worms on the scalp).
+        var bx = -1; var by = -1; var best = Float.MAX_VALUE
+        val step = 6
+        for (y in 0 until size - patch step step) for (x in 0 until size - patch step step) {
             if (!ok[(y + patch / 2) * size + x + patch / 2]) continue
             var full = true
             for (yy in y until y + patch step 2) { for (xx in x until x + patch step 2) if (!ok[yy * size + xx]) { full = false; break }; if (!full) break }
-            if (full) { bx = x; by = y; break@loop }
+            if (!full) continue
+            // Structure: how much 4x4-block averages vary (pores average out, creases and edges don't).
+            var s1 = 0f; var s2 = 0f; var cnt = 0
+            for (by4 in y until y + patch - 3 step 4) for (bx4 in x until x + patch - 3 step 4) {
+                var m = 0f
+                for (dy in 0 until 4) for (dx in 0 until 4) m += lum(bx4 + dx, by4 + dy)
+                m /= 16f; s1 += m; s2 += m * m; cnt++
+            }
+            val v = s2 / cnt - (s1 / cnt) * (s1 / cnt)
+            if (v < best) { best = v; bx = x; by = y }
         }
         if (bx < 0) return null
         val l = FloatArray(patch * patch)
-        for (j in 0 until patch) for (i in 0 until patch) {
-            val c = texture[(by + j) * size + bx + i]
-            l[j * patch + i] = 0.299f * ((c shr 16) and 255) + 0.587f * ((c shr 8) and 255) + 0.114f * (c and 255)
-        }
-        // high-pass: minus a 7x7 local mean (wrapping, so the patch tiles)
+        for (j in 0 until patch) for (i in 0 until patch) l[j * patch + i] = lum(bx + i, by + j)
+        // Fine high-pass only (minus a 5x5 local mean, wrapping so the patch tiles): pores and grain, no larger shapes.
         val out = FloatArray(patch * patch)
         for (j in 0 until patch) for (i in 0 until patch) {
             var sum = 0f
-            for (dj in -3..3) for (di in -3..3) sum += l[((j + dj + patch) % patch) * patch + (i + di + patch) % patch]
-            out[j * patch + i] = (l[j * patch + i] - sum / 49f).coerceIn(-40f, 40f)
+            for (dj in -2..2) for (di in -2..2) sum += l[((j + dj + patch) % patch) * patch + (i + di + patch) % patch]
+            out[j * patch + i] = (l[j * patch + i] - sum / 25f).coerceIn(-18f, 18f)
         }
         return out
     }
@@ -781,6 +792,8 @@ class TextureBaker(private val mesh: Mesh, private val normals: FloatArray, priv
 
     /** Position of texel [t] in the build frame. */
     fun texelX(t: Int) = texelPos[3 * t]
+    /** Up component of texel [t]'s surface normal. */
+    fun texelNormalY(t: Int) = texelNrm[3 * t + 1]
     fun texelY(t: Int) = texelPos[3 * t + 1]
     fun texelZ(t: Int) = texelPos[3 * t + 2]
 

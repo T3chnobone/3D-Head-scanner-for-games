@@ -1235,7 +1235,8 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
             enhance = postEnhance, aiSkin = postAiSkin, matchHeadSkin = matchSkin,
             wholeHeadPhoto = dbgWholeHead, photoHair = dbgPhotoHair, realSkinFill = dbgRealSkin, wideBlend = dbgWideBlend, mirrorFace = dbgMirrorFace,
             skinScatter = dbgScatter, skinTint = dbgTint, beard = editBeard, continueFacialHair = fixFacialHair,
-            earOwnSkin = dbgEarSkin, shineViews = dbgShineViews, lightingSH9 = dbgLightingSH9, shineColour = dbgShineColour, matchPhotos = dbgMatchPhotos)
+            earOwnSkin = dbgEarSkin, shineViews = dbgShineViews, lightingSH9 = dbgLightingSH9, shineColour = dbgShineColour, matchPhotos = dbgMatchPhotos,
+            singleFrontPhoto = true)
         lastSettings = settings
         lifecycleScope.launch(Dispatchers.Default) {
             try {

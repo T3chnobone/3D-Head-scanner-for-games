@@ -313,6 +313,16 @@ class SyntheticScanTest {
         } finally { skinMode = false; images.clear() }
     }
 
+    /** Buzz cut with stubble in the GoldenEye look: the sideburn should run from the hair into the beard. */
+    @Test
+    fun buzzWithStubble() {
+        skinMode = true
+        try {
+            selfie(1500, style = HeadStyle.GOLDENEYE_SOURCE, hair = HairStyle.BUZZ, outName = "buzz_stubble",
+                tweak = { it.copy(beard = Beard.STUBBLE) })
+        } finally { skinMode = false; images.clear() }
+    }
+
     /** Guided mode builds a 2048 px texture. */
     @Test
     fun bigTexture() {

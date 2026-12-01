@@ -40,6 +40,8 @@ data class ScanSettings(
     val matchHeadSkin: Boolean = false,
     /** Debug, selfie mode: use the photos on the whole head wherever they saw skin, not only on the face. */
     val wholeHeadPhoto: Boolean = false,
+    /** Built from one front photo (Image mode): that photo is kept off the neck and the underside of the jaw. */
+    val singleFrontPhoto: Boolean = false,
     /** Debug, selfie mode: where the segmenter saw hair in the photos, use the photo hair. */
     val photoHair: Boolean = false,
     /** Debug, selfie mode: cover parts no photo saw with a large patch of the person's real cheek skin. */
@@ -259,7 +261,13 @@ class HeadScanPipeline(private val settings: ScanSettings = ScanSettings()) {
                         w = q * (1f - head.hairColorAmount(x, y, z))       // a chosen hairstyle stays on top
                     if (s.photoHair && l == SkinLabels.HAIR) w = q
                     // Not on the ears: the photo's ear rarely lines up with the head model's ear (they keep their own skin).
-                    w * (1f - head.lockCover(x, y, z)) * (1f - head.onEar(x, y, z))
+                    // With one front photo, not on the neck or under the jaw either: the photo sees the jaw's edge and
+                    // stubble there, and projected onto the neck they left a dark line and stray stubble.
+                    val below = smoothstep(head.minY + 0.012f, head.minY - 0.004f, y)
+                    val underJaw = smoothstep(-0.15f, -0.45f, baker.texelNormalY(t)) * smoothstep(head.minY + 0.05f, head.minY + 0.02f, y) *
+                        (1f - head.faceMask(x, y, z))
+                    val neck = if (s.singleFrontPhoto) kotlin.math.max(below, underJaw) else 0f
+                    w * (1f - head.lockCover(x, y, z)) * (1f - head.onEar(x, y, z)) * (1f - neck)
                 }
                 photoT = pt; photoMap = pm
             }
@@ -315,13 +323,24 @@ class HeadScanPipeline(private val settings: ScanSettings = ScanSettings()) {
             return mix(base, hairAt(x, y, z), head.hairColorAmount(x, y, z))
         }
 
+        /** Paints the short-hair sideburns (in front of the ears) over the finished skin. */
+        fun repaintSideburns(baker: TextureBaker, texture: IntArray) {
+            baker.mapTexels(texture) { x, y, z, _, _, _, c ->
+                val sb = head.sideburnHair(x, y, z)
+                if (sb <= 0f) return@mapTexels c
+                val k = sb * head.hairColorAmount(x, y, z)
+                if (k <= 0.01f) c else mix(c, hairAt(x, y, z), k)
+            }
+        }
+
         fun override(x: Float, y: Float, z: Float, seen: Int?, t: Int): Int {
             val painted = color(x, y, z)
             // Photo only where the shape really is the scanned face (the border band is blended geometry,
             // where photos land slightly off and smear into streaks), unless the whole-head photo option is on.
             val lo = if (s.wideBlend) 0.2f else 0.45f
             val m = ((head.faceMask(x, y, z) - lo) / (1f - lo)).coerceIn(0f, 1f)
-            val fm = kotlin.math.max(m * m * (3f - 2f * m) * (1f - head.lockCover(x, y, z)), photoAt(t))
+            val fm = kotlin.math.max(m * m * (3f - 2f * m) * (1f - head.lockCover(x, y, z)), photoAt(t)) *
+                (1f - head.sideburnHair(x, y, z) * (1f - head.onEar(x, y, z)))
             return if (fm > 0f && seen != null) mix(painted, seen, fm) else painted
         }
     }
@@ -411,6 +430,8 @@ class HeadScanPipeline(private val settings: ScanSettings = ScanSettings()) {
         ) else baker.finish()
         if (hairFill != null) improveSkin(baker, texture, hairFill)
         if (hairFill != null && s.earOwnSkin) matchEarColour(baker, texture, hairFill)
+        // The skin clean-up above blends skin over anything not fully hair; put the sideburns back on top.
+        hairFill?.repaintSideburns(baker, texture)
         if (hairFill != null && (s.beard != Beard.NONE || s.continueFacialHair)) {
             progress("Facial hair", 0.86f)
             facialHair(baker, texture, hairFill)
@@ -582,6 +603,7 @@ class HeadScanPipeline(private val settings: ScanSettings = ScanSettings()) {
             return v
         }
         val cr = (colour shr 16) and 255; val cg = (colour shr 8) and 255; val cb = colour and 255
+        val hasHair = settings.hairStyle != HairStyle.NONE && settings.hairStyle != HairStyle.MOHICAN
         baker.mapTexelsT(texture) { t, x, y, z, _, _, _, c ->
             var w = head.beardZone(x, y, z, reach, soft, jawWeighted = true) * strength
             if (onlyPainted) w *= (1f - head.faceMask(x, y, z)) * (1f - hf.photoAt(t))
@@ -596,7 +618,12 @@ class HeadScanPipeline(private val settings: ScanSettings = ScanSettings()) {
             var k = shadow * d
             var tone = 1f
             if (isHair) { k = kotlin.math.max(k, hairMix * (0.6f + 0.4f * d)); tone = dark }
-            fun ch(sh: Int, hc: Int) = (((c shr sh) and 255) * (1f - k) + hc * tone * k).toInt().coerceIn(0, 255)
+            // Up at the sideburn the beard takes the head hair's colour, so beard and hair join without a change.
+            val sb = if (hasHair) head.sideburnBlend(x, y, z) else 0f
+            fun ch(sh: Int, bc: Int): Int {
+                val hc = bc + (((hf.hair shr sh) and 255) - bc) * sb
+                return (((c shr sh) and 255) * (1f - k) + hc * tone * k).toInt().coerceIn(0, 255)
+            }
             (0xFF shl 24) or (ch(16, cr) shl 16) or (ch(8, cg) shl 8) or ch(0, cb)
         }
     }
