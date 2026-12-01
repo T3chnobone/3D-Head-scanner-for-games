@@ -10,7 +10,11 @@ import kotlin.math.min
 import kotlin.math.sqrt
 
 /** Hair added to the generic head in Selfie mode. */
-enum class HairStyle { NONE, SIDE_PART, BUZZ, MOHICAN, CURTAINS, SPIKY }
+/**
+ * Hair on the head. [AUTO] is the person's own hair measured from the photos (see [AutoHair]); the others are the
+ * older preset styles, kept for tests and as a fallback but no longer offered in the app.
+ */
+enum class HairStyle { NONE, SIDE_PART, BUZZ, MOHICAN, CURTAINS, SPIKY, AUTO }
 
 /** Facial hair painted on the head (texture only). */
 enum class Beard { NONE, STUBBLE, SHORT, FULL }
@@ -49,6 +53,12 @@ class SelfieHead(
     private val neckCz: Float
     val neckBottom: Float
     val chinY get() = minY
+
+    /**
+     * The person's own hair measured from the photos, for [HairStyle.AUTO]. Set before [buildVolume]; null = not
+     * measured (short hair over the usual hairline is used instead).
+     */
+    var autoHair: AutoHair? = null
 
     /** The head model fitted to this face (null when the simple built-in head is used). */
     val fitted: HeadModel.Fitted?
@@ -405,6 +415,13 @@ class SelfieHead(
     /** Hair thickness grown out from the scalp for the chosen style (metres). */
     fun hairThickness(x: Float, y: Float, z: Float): Float {
         if (hairStyle == HairStyle.NONE) return 0f
+        if (hairStyle == HairStyle.AUTO) {
+            val a = autoHair
+            // Without a measurement (no segmenter): short, neat hair over the usual hairline.
+            if (a == null) return 0.004f * scalpCoverage(x, y, z) * (1f - hairCutAroundEars(x, y, z))
+            // Thinning to nothing at the face so the hair never stands proud of the face edge.
+            return a.thickness(x, y, z) * a.coverage(x, y, z) * (1f - faceMask(x, y, z))
+        }
         val cov = scalpCoverage(x, y, z)
         if (cov <= 0f) return 0f
         val u = (y - headCy) / ry
@@ -432,7 +449,7 @@ class SelfieHead(
                 0.008f + 0.007f * smoothstep(0.1f, 0.8f, u) - part
             }
             HairStyle.SPIKY -> 0.004f + 0.006f * smoothstep(0.2f, 0.9f, u)   // short base under the spikes
-            HairStyle.NONE -> 0f
+            HairStyle.NONE, HairStyle.AUTO -> 0f
         }
         return t * cov * (1f - hairCutAroundEars(x, y, z))
     }
@@ -470,6 +487,10 @@ class SelfieHead(
         }
         if (spikes.isNotEmpty() && spikesSdf(x, y, z) < 0.003f) return 1f
         if (extraHairSdf(x, y, z) < 0.004f && genericSdf(x, y, z) > 0.003f) return 1f - faceMask(x, y, z)
+        if (hairStyle == HairStyle.AUTO) {
+            val a = autoHair ?: return scalpCoverage(x, y, z)
+            return a.coverage(x, y, z) * (1f - faceMask(x, y, z))
+        }
         // Sideburns run down in front of the ear even where the scanned face reaches back that far.
         val c = max(scalpCoverage(x, y, z), sideburnHair(x, y, z))
         if (c <= 0f) return 0f
@@ -1450,7 +1471,7 @@ class SelfieHead(
 
     /** Fills a TSDF volume (bounds chosen to hold head + neck) from [sdf]. */
     fun buildVolume(voxel: Float, truncation: Float): TsdfVolume {
-        val pad = when (hairStyle) { HairStyle.BUZZ, HairStyle.NONE -> 0.035f; HairStyle.CURTAINS -> 0.06f; HairStyle.SPIKY, HairStyle.MOHICAN -> 0.085f; else -> 0.05f }
+        val pad = when (hairStyle) { HairStyle.BUZZ, HairStyle.NONE -> 0.035f; HairStyle.CURTAINS -> 0.06f; HairStyle.SPIKY, HairStyle.MOHICAN -> 0.085f; HairStyle.AUTO -> 0.075f; else -> 0.05f }
         val x0 = min(headCx - rx, minX) - pad; val x1 = max(headCx + rx, maxX) + pad
         val y0 = neckBottom; val y1 = max(headCy + ry, maxY) + pad
         val z0 = headCz - rz - pad; val z1 = max(noseZ, headCz + rz) + pad

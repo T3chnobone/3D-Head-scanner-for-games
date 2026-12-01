@@ -25,7 +25,22 @@ class SyntheticScanTest {
         // shoulders: box under y=-0.22
         val sx = abs(x) - 0.22f; val sy = abs(y + 0.32f) - 0.1f; val sz = abs(z) - 0.1f
         val shoulders = max(sx, max(sy, sz))
-        return min(min(head, nose), min(neck, shoulders))
+        var body = min(min(head, nose), min(neck, shoulders))
+        if (hairVolume) {
+            // A real head of hair: 18 mm thick over the top, back and upper sides, open at the face.
+            val hair = max(head - 0.018f, max(0.02f - y, z - 0.055f))
+            body = min(body, hair)
+        }
+        return body
+    }
+
+    /** When true, the synthetic person has a real head of hair (a shell standing off the scalp), not just painted hair. */
+    var hairVolume = false
+
+    /** Signed distance to the bare head ellipsoid (no hair), relative to its centre. */
+    private fun bareHead(x: Float, y: Float, z: Float): Float {
+        val k = sqrt((x / 0.08f).pow(2) + (y / 0.11f).pow(2) + (z / 0.10f).pow(2))
+        return (k - 1f) * 0.08f
     }
 
     /** When true, the synthetic person has skin, eyes, lips and brown hair instead of test stripes. */
@@ -41,6 +56,7 @@ class SyntheticScanTest {
         if (skinMode) {
             val x = px - c[0]; val y = py - c[1]; val z = pz - c[2]
             if (y > 0.065f && z < 0.09f) return intArrayOf(70, 48, 32)                         // hair
+            if (hairVolume && bareHead(x, y, z) > 0.002f && y > 0f) return intArrayOf(70, 48, 32)  // the hair's surface
             if (z > 0.06f && abs(abs(x) - 0.03f) < 0.012f && abs(y - 0.012f) < 0.006f) return intArrayOf(60, 45, 40) // eyes
             if (z > 0.06f && abs(x) < 0.022f && abs(y + 0.06f) < 0.006f) return intArrayOf(165, 85, 85)            // lips
             val shade = (0.85f + 0.15f * (y + 0.1f) / 0.2f).coerceIn(0.75f, 1f)
@@ -321,6 +337,30 @@ class SyntheticScanTest {
             selfie(1500, style = HeadStyle.GOLDENEYE_SOURCE, hair = HairStyle.BUZZ, outName = "buzz_stubble",
                 tweak = { it.copy(beard = Beard.STUBBLE) })
         } finally { skinMode = false; images.clear() }
+    }
+
+    /** Your own hair: measured from the hair the segmenter finds in the photos, and grown on the head to match. */
+    @Test
+    fun hairFromPhotos() {
+        // Stand-in segmenter: dark background, dark brown hair, everything else skin.
+        AiModels.segment = { inp ->
+            FloatArray(256 * 256 * 6) { o -> val p = o / 6; val c = o % 6
+                val dark = inp[3 * p] < 0.15f && inp[3 * p + 1] < 0.15f
+                val luma = 0.3f * inp[3 * p] + 0.59f * inp[3 * p + 1] + 0.11f * inp[3 * p + 2]
+                val cls = if (dark) SkinLabels.BACKGROUND else if (luma < 0.42f) SkinLabels.HAIR else SkinLabels.FACE_SKIN
+                if (c == cls) 1f else 0f }
+        }
+        skinMode = true; hairVolume = true
+        try {
+            val bald = selfie(3500, hair = HairStyle.NONE, outName = "auto_hair_none")
+            images.clear()
+            val own = selfie(3500, hair = HairStyle.AUTO, outName = "auto_hair")
+            fun top(r: ScanResult): Float { var t = -1f; val p = r.mesh.positions; for (i in 1 until p.size step 3) t = max(t, p[i]); return t }
+            val gain = top(own) - top(bald)
+            println("hair from photos: top ${top(own)} (bald model ${top(bald)}, real hair top 0.128)")
+            assertTrue(gain > 0.008f, "hair grown on the head: $gain")
+            assertTrue(abs(top(own) - 0.128f) < 0.012f, "outside of the hair where the real hair is: ${top(own)}")
+        } finally { skinMode = false; hairVolume = false; images.clear(); AiModels.segment = null }
     }
 
     /** Guided mode builds a 2048 px texture. */

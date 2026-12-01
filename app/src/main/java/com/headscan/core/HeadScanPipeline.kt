@@ -222,6 +222,7 @@ class HeadScanPipeline(private val settings: ScanSettings = ScanSettings()) {
         val head = SelfieHead(faceVertices, faceTriangles, settings.hairStyle,
             floatArrayOf(settings.faceOffsetX, settings.faceOffsetY, settings.faceOffsetZ),
             shape)
+        if (settings.hairStyle == HairStyle.AUTO) measureHair(head, keyframes, colorSource, progress)
         val vol = head.buildVolume(0.003f, 0.012f)
         val hair = HairFill(head, settings)
         val r = finishMesh(vol, keyframes, head.headCx, head.headCy, head.headCz, 0f, colorSource, hair, crop = false, progress, smoothing = 3)
@@ -230,6 +231,26 @@ class HeadScanPipeline(private val settings: ScanSettings = ScanSettings()) {
         val fit = fitNote
         return ScanResult(r.mesh, r.normals, r.flatShaded, r.atlas, r.texture, r.textureSize, r.hairMask, r.hairBase, r.smoothFaces,
             used, fit, size)
+    }
+
+    /** Segmenter labels already worked out for each photo (so the photos aren't labelled twice). */
+    private val labelCache = HashMap<Keyframe, SkinLabels?>()
+
+    /** Measures the person's own hair from the photos' hair labels onto [head] (see [AutoHair]). */
+    private fun measureHair(head: SelfieHead, keyframes: List<Keyframe>, colorSource: ColorSource, progress: (String, Float) -> Unit) {
+        val seg = AiModels.segment ?: return
+        val views = ArrayList<AutoHair.View>()
+        keyframes.forEachIndexed { i, kf ->
+            progress("Finding your hair in photo ${i + 1}/${keyframes.size}", 0.08f + 0.06f * i / keyframes.size)
+            val labels = labelCache.getOrPut(kf) {
+                try { SkinLabels.of(colorSource.load(kf), kf, seg) } catch (e: Exception) { null }
+            }
+            if (labels != null) views.add(AutoHair.View(kf, labels))
+        }
+        progress("Measuring your hair", 0.15f)
+        head.autoHair = try {
+            AutoHair.measure({ x, y, z -> head.genericSdf(x, y, z) }, head.headCx, head.headCy, head.headCz, views) { x, y, z -> head.faceMask(x, y, z) }
+        } catch (e: Exception) { null }
     }
 
     /**
@@ -248,7 +269,7 @@ class HeadScanPipeline(private val settings: ScanSettings = ScanSettings()) {
         fun photoAt(t: Int) = photoT?.get(t) ?: 0f
         fun prepare(baker: TextureBaker) {
             labels = baker.labelGrid() ?: labels
-            if (s.wholeHeadPhoto || s.photoHair) {
+            if (s.wholeHeadPhoto || s.photoHair || s.hairStyle == HairStyle.AUTO) {
                 val (pt, pm) = baker.texelField(4) { t ->
                     val score = baker.seenScore(t)
                     if (score <= 0f) return@texelField 0f
@@ -259,7 +280,8 @@ class HeadScanPipeline(private val settings: ScanSettings = ScanSettings()) {
                     var w = 0f
                     if (s.wholeHeadPhoto && (l < 0 || l == SkinLabels.FACE_SKIN || l == SkinLabels.BODY_SKIN))
                         w = q * (1f - head.hairColorAmount(x, y, z))       // a chosen hairstyle stays on top
-                    if (s.photoHair && l == SkinLabels.HAIR) w = q
+                    // Your own hair: the photo is used wherever it shows hair.
+                    if ((s.photoHair || s.hairStyle == HairStyle.AUTO) && l == SkinLabels.HAIR) w = q
                     // Not on the ears: the photo's ear rarely lines up with the head model's ear (they keep their own skin).
                     // With one front photo, not on the neck or under the jaw either: the photo sees the jaw's edge and
                     // stubble there, and projected onto the neck they left a dark line and stray stubble.
@@ -405,13 +427,13 @@ class HeadScanPipeline(private val settings: ScanSettings = ScanSettings()) {
         val baker = TextureBaker(mesh, normals, atlas)
         if (s.shineViews || s.matchPhotos) baker.shineSamples = if (s.textureSize > 1024) 3 else 4   // (memory)
         val quality = TextureBaker.qualities(keyframes)
-        val segment = if (hairFill != null && (s.aiSkin || s.wholeHeadPhoto || s.photoHair)) AiModels.segment else null
+        val segment = if (hairFill != null && (s.aiSkin || s.wholeHeadPhoto || s.photoHair || s.hairStyle == HairStyle.AUTO)) AiModels.segment else null
         keyframes.forEachIndexed { i, kf ->
             progress("Projecting photo ${i + 1}/${keyframes.size}", 0.55f + 0.3f * i / keyframes.size)
             val img = colorSource.load(kf)
             val labels = if (segment != null) {
                 progress("AI skin detection ${i + 1}/${keyframes.size}", 0.55f + 0.3f * i / keyframes.size)
-                try { SkinLabels.of(img, kf, segment) } catch (e: Exception) { null }
+                if (labelCache.containsKey(kf)) labelCache[kf] else try { SkinLabels.of(img, kf, segment) } catch (e: Exception) { null }
             } else null
             baker.addView(kf, img, quality = quality[i], labels = labels)
         }
@@ -603,7 +625,8 @@ class HeadScanPipeline(private val settings: ScanSettings = ScanSettings()) {
             return v
         }
         val cr = (colour shr 16) and 255; val cg = (colour shr 8) and 255; val cb = colour and 255
-        val hasHair = settings.hairStyle != HairStyle.NONE && settings.hairStyle != HairStyle.MOHICAN
+        // Styles with painted sideburns (your own hair from the photos has its real sideburns instead).
+        val hasHair = settings.hairStyle == HairStyle.BUZZ || settings.hairStyle == HairStyle.SIDE_PART || settings.hairStyle == HairStyle.SPIKY
         baker.mapTexelsT(texture) { t, x, y, z, _, _, _, c ->
             var w = head.beardZone(x, y, z, reach, soft, jawWeighted = true) * strength
             if (onlyPainted) w *= (1f - head.faceMask(x, y, z)) * (1f - hf.photoAt(t))

@@ -137,7 +137,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
     private var targetTriangles = LOW_TRIANGLES
     private lateinit var selfie: SelfieCapture
     private var headStyle = HeadStyle.REALISTIC
-    private var hairStyle = HairStyle.SIDE_PART
+    private var hairStyle = HairStyle.AUTO
     private lateinit var hairGroup: View
     private lateinit var editPanel: View
     /** AI post-process options from the preview's Post process list (only one post process at a time). */
@@ -169,7 +169,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
     private var rearInput: Pair<List<Keyframe>, FloatArray>? = null      // kept so the preview can rebuild a rear scan
     private lateinit var editPost: android.widget.Spinner
     private var minimised = false
-    private var editHair = HairStyle.NONE
+    private var editHair = HairStyle.AUTO
     private var editDirty = false
     private var suppressEditEvents = false
     private lateinit var applyButton: Button
@@ -214,10 +214,10 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         optionsPanel = findViewById(R.id.options_panel)
         previewView = findViewById(R.id.preview_view)
         applySystemBarInsets()
-        // Every scan starts plain: no post process, no hair (both can be changed on the preview).
+        // Every scan starts plain (no post process) with your own hair from the photos; both can be changed on the preview.
         headStyle = HeadStyle.REALISTIC
         hairGroup = findViewById(R.id.hair_group)
-        hairStyle = HairStyle.NONE
+        hairStyle = HairStyle.AUTO
         val hairSpinner = findViewById<android.widget.Spinner>(R.id.hair_spinner)
         setupHairSpinner(hairSpinner, hairStyle) { h ->
             hairStyle = h
@@ -1075,7 +1075,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
             markDirty()
         }
         updateMatchButton()
-        setupHairSpinner(editHairSpinner, HairStyle.NONE) { h ->
+        setupHairSpinner(editHairSpinner, HairStyle.AUTO) { h ->
             if (h != editHair) {
                 editHair = h
                 if (!suppressEditEvents) markDirty()
@@ -1083,7 +1083,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         }
         applyButton.setOnClickListener { applyEdits() }
         findViewById<View>(R.id.edit_reset).setOnClickListener { previewView.resetZoom() }
-        resetShape(HairStyle.NONE)
+        resetShape(HairStyle.AUTO)
     }
 
     /** Position in the Post process list for the current choice. */
@@ -1314,13 +1314,13 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
     }
 
     private fun setupHairSpinner(spinner: android.widget.Spinner, initial: HairStyle, onPick: (HairStyle) -> Unit) {
-        val adapter = android.widget.ArrayAdapter(this, R.layout.spinner_item, HairStyle.values().map { hairLabel(it) })
+        val adapter = android.widget.ArrayAdapter(this, R.layout.spinner_item, HAIR_CHOICES.map { hairLabel(it) })
         adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
         spinner.adapter = adapter
-        spinner.setSelection(HairStyle.values().indexOf(initial))
+        spinner.setSelection(HAIR_CHOICES.indexOf(initial).coerceAtLeast(0))
         spinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
-                onPick(HairStyle.values()[position])
+                onPick(HAIR_CHOICES[position])
             }
             override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
         }
@@ -1340,6 +1340,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         HairStyle.MOHICAN -> "Mohican"
         HairStyle.CURTAINS -> "Curtains"
         HairStyle.SPIKY -> "Spiky"
+        HairStyle.AUTO -> "Your hair (from photos)"
     }
 
 
@@ -1424,7 +1425,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         suppressEditEvents = true
         previewView.resetZoom()
         editHair = hair
-        editHairSpinner.setSelection(HairStyle.values().indexOf(hair))
+        editHairSpinner.setSelection(HAIR_CHOICES.indexOf(hair).coerceAtLeast(0))
         if (::editBeardSpinner.isInitialized) editBeardSpinner.setSelection(com.headscan.core.Beard.values().indexOf(editBeard), false)
         editPost.setSelection(postIndex(), false)
         updateMatchButton()
@@ -1770,6 +1771,8 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
 
     companion object {
         /** Preview Post process list, in [postIndex] order. */
+        /** Hair offered in the app: your own hair from the photos, or none (the preset styles were removed). */
+        private val HAIR_CHOICES = listOf(HairStyle.AUTO, HairStyle.NONE)
         private val POST_PROCESSES = listOf("None", "GoldenEye: Source style", "AI sharpen (Real-ESRGAN)", "AI denoise (Real-ESRGAN)", "AI skin detection")
         private const val REQUEST_CAMERA = 1
         /** Guided mode keeps the detail of its full-resolution photos with a bigger texture. */

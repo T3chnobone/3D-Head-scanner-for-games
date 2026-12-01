@@ -100,8 +100,9 @@ object TextureEnhance {
  */
 class SkinLabels private constructor(
     private val labels: ByteArray,
-    private val width: Int,
-    private val height: Int,
+    /** Size of the photo the labels are for. */
+    val width: Int,
+    val height: Int,
     /** Image direction of "up" for the head (unit, along an image axis). */
     private val ux: Int, private val uy: Int,
 ) {

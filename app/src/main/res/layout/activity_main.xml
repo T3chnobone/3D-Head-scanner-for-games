@@ -233,7 +233,7 @@
                 <TextView
                     android:layout_width="110dp"
                     android:layout_height="wrap_content"
-                    android:text="Hairstyle"
+                    android:text="Hair"
                     android:textColor="@android:color/white"
                     android:textSize="13sp" />
 
@@ -292,7 +292,7 @@
                 <TextView
                     android:layout_width="110dp"
                     android:layout_height="wrap_content"
-                    android:text="Hairstyle"
+                    android:text="Hair"
                     android:textColor="@android:color/white"
                     android:textSize="13sp" />
 
