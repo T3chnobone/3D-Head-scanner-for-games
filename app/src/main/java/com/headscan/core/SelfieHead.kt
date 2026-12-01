@@ -488,11 +488,14 @@ class SelfieHead(
     /** Where the sideburn ends: about level with the bottom of the ear opening. */
     private val sideburnBottom get() = earY - 0.022f * earScale
 
+    /** 0 below the sideburn's end .. 1 above it: hair fades out over this as the beard fades in over 1 - this. */
+    private fun sideburnFade(y: Float) = smoothstep(sideburnBottom - 0.012f * earScale, sideburnBottom + 0.012f * earScale, y)
+
     /** 0..1 the strip of the side of the head just in front of the ear, where sideburns grow. */
     private fun sideburnStrip(x: Float, z: Float): Float {
         val s = earScale
         val dz = (z - earZ) / s
-        val along = smoothstep(0.004f, 0.01f, dz) * (1f - smoothstep(0.03f, 0.042f, dz))
+        val along = smoothstep(0.0f, 0.014f, dz) * (1f - smoothstep(0.028f, 0.045f, dz))
         val side = smoothstep(earSkullX - 0.035f * s, earSkullX - 0.02f * s, abs(x - headCx))
         return along * side
     }
@@ -502,7 +505,7 @@ class SelfieHead(
         if (hairStyle != HairStyle.BUZZ && hairStyle != HairStyle.SIDE_PART && hairStyle != HairStyle.SPIKY) return 0f
         val st = sideburnStrip(x, z)
         if (st <= 0f) return 0f
-        return st * smoothstep(sideburnBottom - 0.004f * earScale, sideburnBottom + 0.012f * earScale, y) *
+        return st * sideburnFade(y) *
             (1f - smoothstep(earY + 0.02f * earScale, earY + 0.04f * earScale, y))
     }
 
@@ -511,14 +514,19 @@ class SelfieHead(
      * so the two join with no change of colour.
      */
     fun sideburnBlend(x: Float, y: Float, z: Float): Float =
-        sideburnStrip(x, z) * smoothstep(sideburnBottom - 0.025f * earScale, sideburnBottom + 0.004f * earScale, y)
+        sideburnStrip(x, z) * smoothstep(sideburnBottom - 0.03f * earScale, sideburnBottom, y)
+
+    /** Fine grain of very short hair (about 0..1.25): the same texture the buzz cut uses, shared by beards so they match. */
+    fun shortHairGrain(x: Float, y: Float, z: Float): Float {
+        val fine = valueNoise(x / 0.0006f, y / 0.0006f, z / 0.0006f)
+        val mid = valueNoise(x / 0.0025f + 7f, y / 0.0025f, z / 0.0025f)
+        return 0.75f + 0.35f * fine + 0.15f * mid
+    }
 
     /** Buzz cut: very short, dense hair, a fine even texture rather than dots, thinning softly at the hairline. */
     private fun buzz(x: Float, y: Float, z: Float): Float {
-        val fine = valueNoise(x / 0.0006f, y / 0.0006f, z / 0.0006f)
-        val mid = valueNoise(x / 0.0025f + 7f, y / 0.0025f, z / 0.0025f)
         val edge = smoothstep(0f, 0.012f, y - hairlineY(x, z))     // thinner along the hairline
-        return ((0.5f + 0.3f * edge) * (0.75f + 0.35f * fine + 0.15f * mid)).coerceIn(0f, 0.95f)
+        return ((0.5f + 0.3f * max(edge, sideburnHair(x, y, z))) * shortHairGrain(x, y, z)).coerceIn(0f, 0.95f)
     }
 
     /** Shaved-hair speckle: [density] on average, broken up into dots about a millimetre across. */
@@ -791,7 +799,7 @@ class SelfieHead(
         val lx = (x - l[0]) / (l[2] + 0.003f); val ly = (y - l[1]) / (l[3] + 0.002f)
         val lipsW = if (z > noseZ - 0.05f) smoothstep(0.9f, 1.15f, sqrt(lx * lx + ly * ly)) else 1f
         // The beard runs up in front of the ear to meet the sideburn, overlapping its faded end.
-        val sb = sideburnStrip(x, z) * (1f - smoothstep(sideburnBottom + 0.004f * s, sideburnBottom + 0.016f * s, y)) * bottom
+        val sb = sideburnStrip(x, z) * (1f - sideburnFade(y)) * bottom
         return max(behind * top * bottom * lipsW * jawW, sb) * (1f - ear)
     }
 
@@ -810,7 +818,7 @@ class SelfieHead(
         val bottom = smoothstep(jaw - neckReach - 0.012f, jaw - neckReach + 0.004f, y)
         val lx = ax / (1.12f * mouthHalf); val ly = (y - mouthY - 0.003f * h) / (0.04f * h)
         val lipsW = if (z > noseZ - 0.05f) smoothstep(0.85f, 1.15f, sqrt(lx * lx + ly * ly)) else 1f
-        val sb = sideburnStrip(x, z) * (1f - smoothstep(sideburnBottom + 0.004f * s, sideburnBottom + 0.016f * s, y)) * bottom
+        val sb = sideburnStrip(x, z) * (1f - sideburnFade(y)) * bottom
         return max(top * bottom * lipsW, sb)
     }
 

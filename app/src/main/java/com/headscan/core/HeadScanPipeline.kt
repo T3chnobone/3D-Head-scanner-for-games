@@ -611,13 +611,14 @@ class HeadScanPipeline(private val settings: ScanSettings = ScanSettings()) {
             // Patchy growth: a little thinner and thicker in places.
             val patch = 0.75f + 0.5f * vnoise(x / 0.012f, y / 0.012f, z / 0.012f)
             val d = (w * patch).coerceIn(0f, 1f)
-            // One hair per texel, more of them where the beard is thicker; each a little different in darkness.
-            val h = hash1(t)
-            val isHair = h < d * coverage
-            val dark = 0.55f + 0.45f * hash1(t + 7919)
-            var k = shadow * d
-            var tone = 1f
-            if (isHair) { k = kotlin.math.max(k, hairMix * (0.6f + 0.4f * d)); tone = dark }
+            // Fine, soft grain like the buzz cut (smooth noise finer than a millimetre, not one square texel per
+            // hair, which looked blocky), denser and darker where the beard is thicker.
+            val grain = head.shortHairGrain(x, y, z)
+            // Clumps of hairs about a millimetre across, so the stubble reads as hairs and not as a smudge.
+            val clump = vnoise(x / 0.0011f + 31f, y / 0.0011f, z / 0.0011f)
+            val hairs = (0.2f + 1.3f * clump * clump).coerceAtMost(1.15f)
+            val k = (shadow * d + (hairMix - shadow) * d * grain * hairs * (0.55f + 0.45f * d)).coerceIn(0f, 0.97f)
+            val tone = 0.7f + 0.3f * grain * (1.2f - 0.4f * clump)
             // Up at the sideburn the beard takes the head hair's colour, so beard and hair join without a change.
             val sb = if (hasHair) head.sideburnBlend(x, y, z) else 0f
             fun ch(sh: Int, bc: Int): Int {
