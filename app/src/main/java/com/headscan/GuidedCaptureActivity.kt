@@ -237,8 +237,9 @@ class GuidedCaptureActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         overlay.setLive(yaw, pitch, problem == null)
         if (problem != null) { goodSince = 0L; hint(problem, now); return }
         if (goodSince == 0L) goodSince = now
-        if (now - goodSince > HOLD_MS) takePhoto()
-        else if (lastHint != "hold") { lastHint = "hold"; detail.text = "That's it, hold still…" }
+        // (Not while the reason the last photo failed is still being said: the shutter would cut it off.)
+        if (now - goodSince > HOLD_MS && now >= reasonUntil - 2000) takePhoto()
+        else if (lastHint != "hold" && now >= reasonUntil) { lastHint = "hold"; detail.text = "That's it, hold still…" }
     }
 
     private fun poseProblem(s: Step, yaw: Float, pitch: Float): String? {
@@ -262,7 +263,11 @@ class GuidedCaptureActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         return null
     }
 
+    /** Until when the reason the last photo was turned down stays on screen. */
+    private var reasonUntil = 0L
+
     private fun hint(text: String, now: Long) {
+        if (now < reasonUntil) return          // keep why the last photo failed on screen for a moment
         detail.text = text
         if (text != lastHint && now - lastHintMs > 3000 && tts?.isSpeaking != true) {
             say(text, flush = true); lastHintMs = now; lastHint = text
@@ -283,34 +288,55 @@ class GuidedCaptureActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     val buf = image.planes[0].buffer; buf.rewind(); ByteArray(buf.remaining()).also { buf.get(it) }
                 } finally { image.close() }
                 lifecycleScope.launch(Dispatchers.Default) {
-                    val ok = try { checkPhoto(bytes, rot) } catch (e: Throwable) { false }
-                    withContext(Dispatchers.Main) { afterPhoto(ok) }
+                    val problem = try { checkPhoto(bytes, rot) } catch (e: OutOfMemoryError) {
+                        "The phone ran out of memory reading the photo."
+                    } catch (e: Throwable) { "Something went wrong reading the photo." }
+                    withContext(Dispatchers.Main) { afterPhoto(problem) }
                 }
             }
-            override fun onError(exception: ImageCaptureException) { afterPhoto(false) }
+            override fun onError(exception: ImageCaptureException) { afterPhoto("The camera couldn't take the photo.") }
         })
     }
 
-    /** Turns the photo upright, saves it, and finds the face points in it. */
-    private fun checkPhoto(jpeg: ByteArray, rotation: Int): Boolean {
+    /**
+     * Turns the photo upright, saves it, and finds the face points in it. Returns null when the photo is good, or
+     * what was wrong with it, in words to say to the person.
+     */
+    private fun checkPhoto(jpeg: ByteArray, rotation: Int): String? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, bounds)
         var sample = 1
         while (max(bounds.outWidth, bounds.outHeight) / (sample * 2) >= MAX_SIDE) sample *= 2
-        var bmp = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return false
+        var bmp = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, BitmapFactory.Options().apply { inSampleSize = sample })
+            ?: return "The photo couldn't be read."
         if (rotation != 0) {
             val r = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, Matrix().apply { postRotate(rotation.toFloat()) }, true)
             if (r !== bmp) bmp.recycle(); bmp = r
         }
         val file = File(dir, "guided_$step.jpg")
         file.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 95, it) }
-        val det = detector ?: return false
+        val det = detector ?: return "The face finder isn't ready yet."
         val k = minOf(1f, 960f / max(bmp.width, bmp.height))
         val small = if (k < 1f) Bitmap.createScaledBitmap(bmp, (bmp.width * k).toInt(), (bmp.height * k).toInt(), true) else bmp
         val w = bmp.width; val h = bmp.height
-        val meshes = try { Tasks.await(det.process(InputImage.fromBitmap(small, 0))) } finally { if (small !== bmp) small.recycle(); bmp.recycle() }
-        val mesh = meshes.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() } ?: return false
-        val v = toView(mesh, w, h, file.absolutePath, 1f / k) ?: return false
+        var faceLight = -1f; var faceBox = 0f
+        val meshes = try {
+            val found = Tasks.await(det.process(InputImage.fromBitmap(small, 0)))
+            found.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }?.let { m ->
+                faceLight = meanBrightness(small, m.boundingBox)
+                faceBox = m.boundingBox.width().toFloat() / small.width
+            }
+            found
+        } finally { if (small !== bmp) small.recycle(); bmp.recycle() }
+        if (meshes.size > 1 && step == 0) return "I can see more than one face. Make sure only you are in the picture."
+        val mesh = meshes.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }
+            ?: return "I couldn't find your face in the photo. You may have moved, or the light is too dim. Keep your whole face in the oval."
+        if (faceLight in 0f..45f) return "The photo is too dark to see your face. Face a window or a lamp, and try again."
+        if (faceLight > 235f) return "Your face is too bright in the photo. Move out of direct light, and try again."
+        if (faceBox in 0.01f..0.18f) return "Your face is too small in the photo. Bring the phone a little closer."
+        val v = toView(mesh, w, h, file.absolutePath, 1f / k)
+            ?: return "Part of your face was hidden or out of the picture. Keep your whole face in the oval, and move hair or hands away from it."
+
         if (triangles == null) {
             val tris = ArrayList<Int>()
             for (t in mesh.allTriangles) { val a = t.allPoints; if (a.size == 3) { tris.add(a[0].index); tris.add(a[1].index); tris.add(a[2].index) } }
@@ -324,20 +350,43 @@ class GuidedCaptureActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         } else {
             // The still must show the pose too (the head may have moved as the photo was taken).
             val (yaw, pitch, _) = pose(v)
-            if (poseProblem(steps[step], yaw, pitch) != null) return false
+            poseProblem(steps[step], yaw, pitch)?.let { return "Your head moved as the photo was taken. $it" }
         }
         synchronized(views) { if (views.size > step) views[step] = v else views.add(v) }
-        return true
+        return null
     }
 
-    private fun afterPhoto(ok: Boolean) {
+    /** Average brightness (0..255) of [bmp] inside [box], sampled sparsely. */
+    private fun meanBrightness(bmp: Bitmap, box: android.graphics.Rect): Float {
+        val x0 = box.left.coerceIn(0, bmp.width - 1); val x1 = box.right.coerceIn(x0 + 1, bmp.width)
+        val y0 = box.top.coerceIn(0, bmp.height - 1); val y1 = box.bottom.coerceIn(y0 + 1, bmp.height)
+        val step = max(1, (x1 - x0) / 40)
+        var sum = 0f; var n = 0
+        var y = y0
+        while (y < y1) {
+            var x = x0
+            while (x < x1) {
+                val c = bmp.getPixel(x, y)
+                sum += 0.299f * ((c shr 16) and 255) + 0.587f * ((c shr 8) and 255) + 0.114f * (c and 255); n++
+                x += step
+            }
+            y += step
+        }
+        return if (n > 0) sum / n else -1f
+    }
+
+    private fun afterPhoto(problem: String?) {
         if (isFinishing) return
-        if (!ok) {
+        if (problem != null) {
             retries++
             busy = false; goodSince = 0L
-            val msg = if (retries >= 3) "That one didn't work either. Make sure your whole face is in the oval, in good light, and hold still."
-                else "I couldn't use that photo. Let's try again: hold the pose."
-            detail.text = msg; say(msg, flush = true); lastHintMs = SystemClock.uptimeMillis()
+            // Say exactly what was wrong, then how to carry on.
+            val msg = if (retries >= 3) "I still couldn't use that photo. $problem Hold the pose and keep still until you hear Got it."
+                else "I couldn't use that photo. $problem"
+            detail.text = msg; say(msg, flush = true)
+            lastHint = msg
+            lastHintMs = SystemClock.uptimeMillis() + 4000   // let the reason be heard before any new correction
+            reasonUntil = SystemClock.uptimeMillis() + 5000
             return
         }
         step++
