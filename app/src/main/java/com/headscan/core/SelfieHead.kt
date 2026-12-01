@@ -471,7 +471,7 @@ class SelfieHead(
         if (c <= 0f) return 0f
         return when (hairStyle) {
             HairStyle.NONE -> 0f
-            HairStyle.BUZZ -> c * stubble(x, y, z, 0.62f)
+            HairStyle.BUZZ -> c * buzz(x, y, z)
             HairStyle.MOHICAN -> {
                 // Full colour on the strip, stubble on the shaved sides.
                 val g = (x - headCx) / 0.022f
@@ -480,6 +480,14 @@ class SelfieHead(
             }
             else -> c
         }
+    }
+
+    /** Buzz cut: very short, dense hair, a fine even texture rather than dots, thinning softly at the hairline. */
+    private fun buzz(x: Float, y: Float, z: Float): Float {
+        val fine = valueNoise(x / 0.0006f, y / 0.0006f, z / 0.0006f)
+        val mid = valueNoise(x / 0.0025f + 7f, y / 0.0025f, z / 0.0025f)
+        val edge = smoothstep(0f, 0.012f, y - hairlineY(x, z))     // thinner along the hairline
+        return ((0.5f + 0.3f * edge) * (0.75f + 0.35f * fine + 0.15f * mid)).coerceIn(0f, 0.95f)
     }
 
     /** Shaved-hair speckle: [density] on average, broken up into dots about a millimetre across. */
@@ -1035,7 +1043,7 @@ class SelfieHead(
     /** Spiky cut: lots of sharp spikes all over the top, standing up and out; shorter ones round the sides. */
     private fun buildSpiky(): List<Spike> {
         val out = ArrayList<Spike>()
-        val n = 190
+        val n = 300
         val golden = Math.PI.toFloat() * (3f - sqrt(5f))
         for (i in 0 until n) {
             // Fibonacci points over the sphere, kept where the scalp has hair.
@@ -1048,8 +1056,11 @@ class SelfieHead(
             if (py < hairlineY(px, pz) + 0.008f) continue
             val j1 = hash(i, 1, 7) - 0.5f; val j2 = hash(i, 3, 5) - 0.5f; val j3 = hash(i, 9, 2)
             val top = smoothstep(0.15f, 0.7f, dy)
-            val len = (0.02f + 0.026f * top) * (0.8f + 0.4f * j3)
-            out.add(spike(dx, dy, dz, len, 0.009f + 0.003f * top, up = 0.35f * top, back = 0.2f, jx = 0.35f * j1, jz = 0.35f * j2))
+            val len = (0.022f + 0.03f * top) * (0.75f + 0.5f * j3)
+            // Clumped: neighbours lean the same way in groups (by direction cell), so spikes gather into tufts.
+            val cell = hash((dx * 4f).toInt() + 9, (dy * 4f).toInt() + 9, (dz * 4f).toInt() + 9) - 0.5f
+            out.add(spike(dx, dy, dz, len, 0.0062f + 0.0025f * top, up = 0.35f * top, back = 0.2f,
+                jx = 0.22f * j1 + 0.3f * cell, jz = 0.22f * j2 - 0.2f * cell))
         }
         return out
     }
@@ -1063,18 +1074,20 @@ class SelfieHead(
         while (phi < 150f) {
             val r = Math.toRadians(phi.toDouble())
             val tall = 0.55f + 0.45f * kotlin.math.sin(Math.toRadians(((phi - front) / (150f - front) * 180f).toDouble())).toFloat()
-            for (col in listOf(-1f, 0f, 1f)) {
-                val j1 = hash(k, col.toInt() + 5, 3) - 0.5f; val j3 = hash(k, col.toInt() + 2, 8)
-                out.add(spike(0.1f * col + 0.04f * (k % 2), kotlin.math.sin(r).toFloat(), kotlin.math.cos(r).toFloat(),
-                    len = (0.026f + 0.024f * tall) * (0.8f + 0.4f * j3) * (if (col == 0f) 1f else 0.8f), ra = 0.008f,
-                    up = 0.25f, back = 0.25f, jx = 0.25f * col + 0.2f * j1, jz = 0f))
+            for (col in listOf(-1f, -0.5f, 0f, 0.5f, 1f)) {
+                val ci = (col * 2).toInt() + 5
+                val j1 = hash(k, ci, 3) - 0.5f; val j3 = hash(k, ci + 2, 8)
+                val outer = abs(col)
+                out.add(spike(0.09f * col + 0.03f * (k % 2) + 0.02f * j1, kotlin.math.sin(r).toFloat(), kotlin.math.cos(r).toFloat(),
+                    len = (0.026f + 0.026f * tall) * (0.75f + 0.5f * j3) * (1f - 0.3f * outer), ra = 0.0058f,
+                    up = 0.25f, back = 0.28f, jx = 0.22f * col + 0.18f * j1, jz = 0f))
             }
-            phi += 9f; k++
+            phi += 7f; k++
         }
         return out
     }
 
-    private class SpikeHit(var d: Float = 1f, var t: Float = 0f, var idx: Int = -1)
+    private class SpikeHit(var d: Float = 1f, var t: Float = 0f, var idx: Int = -1, var ang: Float = 0f)
 
     /** Signed distance to the spikes (union). */
     private fun spikesSdf(x: Float, y: Float, z: Float, hit: SpikeHit? = null): Float {
@@ -1089,6 +1102,14 @@ class SelfieHead(
                     val ux = sp.bx - sp.ax; val uy = sp.by - sp.ay; val uz = sp.bz - sp.az
                     hit.t = (((x - sp.ax) * ux + (y - sp.ay) * uy + (z - sp.az) * uz) / (ux * ux + uy * uy + uz * uz)).coerceIn(0f, 1f)
                     hit.d = d; hit.idx = i
+                    // Angle around the spike's axis (for strands running up it).
+                    val ul = sqrt(ux * ux + uy * uy + uz * uz)
+                    val ax = ux / ul; val ay = uy / ul; val az = uz / ul
+                    var px = 1f - ax * ax; var py = -ax * ay; var pz = -ax * az                // X with the axis part taken out
+                    val pl = sqrt(px * px + py * py + pz * pz).coerceAtLeast(1e-6f); px /= pl; py /= pl; pz /= pl
+                    val qx2 = ay * pz - az * py; val qy2 = az * px - ax * pz; val qz2 = ax * py - ay * px
+                    val wx = x - sp.ax; val wy = y - sp.ay; val wz = z - sp.az
+                    hit.ang = kotlin.math.atan2(wx * qx2 + wy * qy2 + wz * qz2, wx * px + wy * py + wz * pz)
                 }
             }
         }
@@ -1101,8 +1122,11 @@ class SelfieHead(
         val h = SpikeHit()
         spikesSdf(x, y, z, h)
         if (h.idx < 0 || h.d > 0.003f) return null
-        val strands = 0.06f * kotlin.math.sin((x * 1300f + z * 1100f) + h.idx * 2.3f)
-        return 0.72f + 0.42f * smoothstep(0f, 0.9f, h.t) + strands
+        // Dark at the root, lighter towards the tip, strands running up the spike, a sheen part way up.
+        val sp = spikes[h.idx]
+        val circ = h.ang * sp.ra
+        val sheen = 0.5f * exp(-((h.t - 0.55f) / 0.2f) * ((h.t - 0.55f) / 0.2f))
+        return (0.5f + 0.55f * smoothstep(0f, 0.85f, h.t)) * strandShade(circ, h.t * 0.04f, 40 + h.idx, sheen)
     }
 
     /** Curtains: thin pointed strands falling from the centre part to frame the face. */
@@ -1176,10 +1200,10 @@ class SelfieHead(
         if (h.lock < 0 || h.d > 0.004f) return null
         val a = h.across.coerceIn(-1f, 1f)
         // Fine strands along the lock, a soft sheen down its middle, darker edges so each clump reads.
-        val strands = kotlin.math.sin(a * 37f + h.lock * 1.7f) * 0.6f + kotlin.math.sin(a * 71f + h.lock * 0.9f) * 0.4f
-        val sheen = 1f + 0.18f * (1f - a * a) * smoothstep(0.1f, 0.5f, h.along) * (1f - smoothstep(0.75f, 1f, h.along))
+        val sheen = 0.5f * (1f - a * a) * smoothstep(0.1f, 0.5f, h.along) * (1f - smoothstep(0.75f, 1f, h.along))
         val edge = 1f - 0.45f * smoothstep(0.5f, 1f, abs(a))
-        return (0.93f + 0.07f * strands) * sheen * edge
+        val root = 0.75f + 0.25f * smoothstep(0f, 0.25f, h.along)
+        return strandShade(a * 0.018f, h.along * 0.12f, 20 + h.lock, sheen) * edge * root
     }
 
     // ------------------------------------------------------------------ painted hair
@@ -1202,14 +1226,14 @@ class SelfieHead(
         val blendTop = smoothstep(0.1f, 0.55f, u)
         val across = top * blendTop + side * (1f - blendTop)
         val wobble = 0.0006f * kotlin.math.sin(x * 230f + y * 170f + z * 90f)
-        val f = (across + wobble) * 1700f
-        val strands = 0.5f * kotlin.math.sin(f) + 0.3f * kotlin.math.sin(f * 2.3f + 1.1f) + 0.2f * kotlin.math.sin(f * 5.1f + 0.4f)
-        // Clumps: broader light/dark bands so the hair reads as locks, not a flat helmet.
-        val clump = kotlin.math.sin((across + wobble) * 260f + 0.7f)
+        // Along the strands: sideways from the part on top, downwards on the sides.
+        val along = (lx - partX) * blendTop + ly * (1f - blendTop)
+        // A highlight band across the crown that only the strands catch.
         val sb = (u - 0.72f + 0.1f * w) / 0.12f
-        val sheen = 1f + 0.2f * exp(-sb * sb)
-        val edge = 0.8f + 0.2f * smoothstep(0f, 0.025f, y - hairlineYPublic(x, z))
-        var shade = (0.9f + 0.1f * strands + 0.04f * clump) * sheen * edge
+        val band = exp(-sb * sb)
+        // Darker roots: near the hairline and where the hair is thin over the scalp.
+        val edge = 0.7f + 0.3f * smoothstep(0f, 0.03f, y - hairlineYPublic(x, z))
+        var shade = strandShade(across + wobble, along, 1, sheen = 0.45f * band) * edge
         val g = (lx - partX) / 0.0022f
         // Part line: scalp shows through.
         shade *= 1f - 0.5f * exp(-g * g) * smoothstep(0.4f, 0.75f, u) * smoothstep(-0.5f, 0.2f, w)
@@ -1217,6 +1241,28 @@ class SelfieHead(
     }
 
     private fun hairlineYPublic(x: Float, z: Float) = hairlineY(x, z)
+
+    /**
+     * Hair strand texture around 1: random streaks (not a regular grain) running along the hair, in clumps with
+     * darker gaps between them. [across] and [along] are metres across and along the strands; [seed] varies it.
+     * [sheen] adds a highlight that only catches the strands (like the light band on game hair).
+     */
+    fun strandShade(across: Float, along: Float, seed: Int, sheen: Float = 0f): Float {
+        val a = across / 0.0006f; val b = along / 0.012f; val sz = seed * 7.31f
+        val fine = 0.55f * valueNoise(a, b, sz) + 0.3f * valueNoise(a * 2.3f + 5f, b * 1.6f, sz) + 0.15f * valueNoise(a * 4.7f, b * 3.1f + 3f, sz)
+        val clump = valueNoise(across / 0.0045f + 11f, along / 0.035f, sz + 3f)
+        val gap = smoothstep(0.15f, 0.45f, clump)                 // dark partings between clumps
+        val streak = 0.62f + 0.6f * fine
+        return streak * (0.72f + 0.3f * gap) * (1f + sheen * smoothstep(0.45f, 0.85f, fine))
+    }
+
+    /** 0..1 shadow on the skin just below the hairline, where thick hair overhangs it (none for shaved styles). */
+    fun hairEdgeShadow(x: Float, y: Float, z: Float): Float {
+        if (hairStyle != HairStyle.SIDE_PART && hairStyle != HairStyle.CURTAINS && hairStyle != HairStyle.SPIKY) return 0f
+        val d = hairlineY(x, z) - y
+        if (d < -0.004f || d > 0.02f) return 0f
+        return smoothstep(-0.004f, 0.001f, d) * (1f - smoothstep(0.002f, 0.012f, d)) * (1f - 0.6f * faceMask(x, y, z))
+    }
 
     /** Fills a TSDF volume (bounds chosen to hold head + neck) from [sdf]. */
     fun buildVolume(voxel: Float, truncation: Float): TsdfVolume {

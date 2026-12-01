@@ -300,6 +300,19 @@ class SyntheticScanTest {
         } finally { skinMode = false; sideLight = false; images.clear() }
     }
 
+    /** Every hairstyle, for comparison renders (hair_<style>). */
+    @Test
+    fun allHairstyles() {
+        skinMode = true
+        try {
+            for (h in HairStyle.values()) {
+                if (h == HairStyle.NONE) continue
+                images.clear()
+                selfie(3500, hair = h, outName = "hair_" + h.name.lowercase())
+            }
+        } finally { skinMode = false; images.clear() }
+    }
+
     /** Guided mode builds a 2048 px texture. */
     @Test
     fun bigTexture() {

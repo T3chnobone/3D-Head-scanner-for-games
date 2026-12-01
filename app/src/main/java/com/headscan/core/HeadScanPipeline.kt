@@ -295,21 +295,23 @@ class HeadScanPipeline(private val settings: ScanSettings = ScanSettings()) {
         /** Hair colour with a fine strand pattern: front-to-back on top, downward on the sides. */
         private fun hairAt(x: Float, y: Float, z: Float): Int {
             val lx = x - head.headCx; val lz = z - head.headCz
-            val top = kotlin.math.sin(lx * 900f + kotlin.math.sin(lz * 70f) * 2.5f)
-            val side = kotlin.math.sin(kotlin.math.atan2(lx, lz) * 120f + kotlin.math.sin(y * 80f) * 2f)
             val u = ((y - head.headCy) / 0.08f).coerceIn(0f, 1f)
-            val strands = top * u + side * (1 - u)
+            // Short hair: strands front-to-back on top, downward on the sides.
+            val across = lx * u + kotlin.math.atan2(lx, lz) * 0.08f * (1 - u)
+            val along = lz * u + y * (1 - u)
+            val strands = head.strandShade(across, along, 3) - 1f
             val n = kotlin.math.sin(x * 371f + y * 533f + z * 197f) * 0.5f     // cheap variation
             head.spikeShade(x, y, z)?.let { return scale(hair, it * (0.97f + 0.03f * n)) }
             head.lockShade(x, y, z)?.let { return scale(hair, it * (0.97f + 0.03f * n)) }
             head.paintedHair(x, y, z)?.let { return scale(hair, it * (0.98f + 0.02f * n)) }
-            return scale(hair, 0.9f + 0.12f * strands + 0.05f * n)
+            return scale(hair, 0.95f + 0.6f * strands + 0.03f * n)
         }
 
         fun color(x: Float, y: Float, z: Float): Int {
             // Necks are usually a touch darker / more shaded than the cheeks.
             val neckShade = if (y < head.minY) 0.93f else 1f
-            val base = scale(skin, neckShade)
+            // Soft shadow on the skin where thick hair overhangs the hairline.
+            val base = scale(skin, neckShade * (1f - 0.22f * head.hairEdgeShadow(x, y, z)))
             return mix(base, hairAt(x, y, z), head.hairColorAmount(x, y, z))
         }
 
