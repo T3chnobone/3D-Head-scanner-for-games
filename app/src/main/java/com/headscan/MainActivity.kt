@@ -124,6 +124,12 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
     @Volatile private var selfieMode = false
     /** Image mode: the head is built from one picture chosen from the library (no camera). */
     private var imageMode = false
+    /** Guided mode (an Image-mode variant): five full-resolution front-camera photos taken with spoken guidance. */
+    private var guidedMode = false
+    private val guidedLauncher = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()) { res ->
+        if (res.resultCode == RESULT_OK && GuidedPhotos.views.isNotEmpty()) processGuided()
+        else if (state == State.AIM) showStatus("Guided photos cancelled.\n\n$GUIDED_HINT")
+    }
     // The system photo picker (opens over the app on recent Android; older phones get the file chooser).
     private val pickImage = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) processImage(uri) else if (imageMode && state == State.AIM) showStatus("No picture chosen.\n\n$IMAGE_HINT")
@@ -224,6 +230,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
 
         selfieMode = prefs.getBoolean("selfie", false)
         imageMode = prefs.getBoolean("image", false)
+        guidedMode = imageMode && prefs.getBoolean("guided", false)
         hairGroup.visibility = View.VISIBLE     // every mode now builds the head from the head model, with a hairstyle
         targetTriangles = prefs.getInt("triangles", LOW_TRIANGLES)
         val qualityGroup = findViewById<RadioGroup>(R.id.quality_group)
@@ -250,7 +257,9 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
 
         actionButton.setOnClickListener {
             when (state) {
-                State.AIM -> if (imageMode) {
+                State.AIM -> if (guidedMode) {
+                    guidedLauncher.launch(android.content.Intent(this, GuidedCaptureActivity::class.java))
+                } else if (imageMode) {
                     showStatus("Opening your photos…")
                     pickImage.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
                 } else { startRequestedMs = SystemClock.uptimeMillis(); lastHint = ""; startRequested = true; showStatus(if (selfieMode) "Looking for your face…" else "Looking for the head…") }
@@ -1183,18 +1192,21 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
 
     /** "Select capture method:" – Front (selfie), Rear (ARCore) or Image (a picture from the library). */
     private fun setupModeSpinner(spinner: android.widget.Spinner) {
-        val labels = listOf("Front (selfie)", "Rear (ARCore)", "Image")
+        val labels = listOf("Front (selfie)", "Rear (ARCore)", "Image", "Front (5 guided photos)")
         val adapter = android.widget.ArrayAdapter(this, R.layout.spinner_item, labels)
         adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
         spinner.adapter = adapter
-        spinner.setSelection(if (imageMode) 2 else if (selfieMode) 0 else 1, false)
+        spinner.setSelection(if (guidedMode) 3 else if (imageMode) 2 else if (selfieMode) 0 else 1, false)
         spinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
                 if (state != State.AIM) return
-                val wantImage = position == 2
-                prefs.edit().putBoolean("image", wantImage).apply()
+                val wantImage = position == 2 || position == 3
+                val wantGuided = position == 3
+                prefs.edit().putBoolean("image", wantImage).putBoolean("guided", wantGuided).apply()
                 if (wantImage) {
-                    if (imageMode) return
+                    val was = imageMode
+                    guidedMode = wantGuided
+                    if (was) { lastHint = ""; enterAim(); return }
                     imageMode = true
                     surfaceView.onPause(); session?.pause()
                     hairGroup.visibility = View.VISIBLE
@@ -1204,7 +1216,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                 }
                 val wantSelfie = position == 0
                 val wasImage = imageMode
-                imageMode = false
+                imageMode = false; guidedMode = false
                 if (wantSelfie != selfieMode) switchCamera(wantSelfie)
                 else if (wasImage) { lastHint = ""; enterAim(); startArSession() }
             }
@@ -1251,6 +1263,50 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                     selfieInput = null
                     savedUris = emptyList()
                     enterDone("Couldn't build a head from that picture: ${e.message ?: e.javaClass.simpleName}\n\nUse a clear, well-lit photo of one face looking at the camera.")
+                }
+            }
+        }
+    }
+
+    /** Guided mode: the five photos from [GuidedCaptureActivity] become the face and head texture. */
+    private fun processGuided() {
+        if (state == State.PROCESSING || state == State.CAPTURING) return
+        if (state != State.AIM) resetScan()
+        state = State.PROCESSING
+        enterProcessing()
+        showStatus("Lining up your five photos…")
+        val settings = ScanSettings(targetTriangles = targetTriangles, textureSize = GUIDED_TEXTURE, style = headStyle, hairStyle = hairStyle,
+            enhance = postEnhance, aiSkin = postAiSkin, matchHeadSkin = matchSkin,
+            wholeHeadPhoto = dbgWholeHead, photoHair = dbgPhotoHair, realSkinFill = dbgRealSkin, wideBlend = dbgWideBlend, mirrorFace = dbgMirrorFace,
+            skinScatter = dbgScatter, skinTint = dbgTint, beard = editBeard, continueFacialHair = fixFacialHair,
+            earOwnSkin = dbgEarSkin, shineViews = dbgShineViews, lightingSH9 = dbgLightingSH9, shineColour = dbgShineColour, matchPhotos = dbgMatchPhotos)
+        lastSettings = settings
+        val views = GuidedPhotos.views; val tris = GuidedPhotos.triangles
+        lifecycleScope.launch(Dispatchers.Default) {
+            try {
+                var waited = 0
+                while (HeadModel.default == null && waited < 50) { kotlinx.coroutines.delay(100); waited++ }
+                val face = com.headscan.core.MultiPhotoFace.build(views, tris)
+                val frames = face.keyframes
+                runOnUiThread { showStatus("Measuring your head from the photos…") }
+                val outlines = try { Silhouettes.compute(frames) } catch (e: Throwable) { null }
+                selfieInput = Triple(frames, face.vertices, face.triangles)
+                rearInput = null
+                detailUsed = null
+                val result = HeadScanPipeline(settings).runSelfie(frames, face.vertices, face.triangles, photoSource(), { msg, p ->
+                    runOnUiThread { showStatus("Building 3D model from ${frames.size} photos…\n$msg"); progressBar.progress = (p * 100).toInt() }
+                }, silhouettes = outlines)
+                val check = AlignmentCheck.draw(frames.first(), face.vertices)
+                withContext(Dispatchers.Main) {
+                    lastSettings = settings.copy(headShape = result.headShape)
+                    lastFit = result.headFit
+                    enterPreview(result, check, fresh = true)
+                }
+            } catch (e: Throwable) {
+                withContext(Dispatchers.Main) {
+                    selfieInput = null
+                    savedUris = emptyList()
+                    enterDone("Couldn't build a head from the photos: ${e.message ?: e.javaClass.simpleName}\n\nTry again in good, even light.")
                 }
             }
         }
@@ -1440,10 +1496,10 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         optionsPanel.visibility = View.VISIBLE
         progressBar.visibility = View.GONE
         secondaryButton.visibility = View.GONE
-        actionButton.text = if (imageMode) "Choose photo" else "Start"
+        actionButton.text = if (guidedMode) "Start" else if (imageMode) "Choose photo" else "Start"
         shownDistanceLabel = ""
         actionButton.isEnabled = true
-        if (imageMode) showStatus(IMAGE_HINT)
+        if (guidedMode) showStatus(GUIDED_HINT) else if (imageMode) showStatus(IMAGE_HINT)
         coverageView.update(BooleanArray(0), crosshair = false)
         coverageView.setPosition(-1, 0); shownBin = -2
     }
@@ -1598,7 +1654,8 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
 
     private fun previewText(result: ScanResult?): String {
         val style = if (postIndex() == 0) "No post process" else POST_PROCESSES[postIndex()]
-        val detailNote = if (detailUsed == null && selfieInput == null) "" else {
+        val detailNote = if (guidedMode) "Built from ${selfieInput?.first?.size ?: 0} full-resolution photos. "
+        else if (imageMode || !selfieMode || selfieInput == null) "" else {
             val sides = selfie.sidesDone()
             val got = listOfNotNull(if (detailUsed == true) "front" else null, if (sides[0]) "one side" else null, if (sides[1]) "other side" else null)
             if (got.isEmpty()) "No sharp photos lined up: the face is softer. "
@@ -1714,8 +1771,14 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         /** Preview Post process list, in [postIndex] order. */
         private val POST_PROCESSES = listOf("None", "GoldenEye: Source style", "AI sharpen (Real-ESRGAN)", "AI denoise (Real-ESRGAN)", "AI skin detection")
         private const val REQUEST_CAMERA = 1
+        /** Guided mode keeps the detail of its full-resolution photos with a bigger texture. */
+        private const val GUIDED_TEXTURE = 2048
         /** Sharp-photo attempts before asking the person what to do. */
         private const val DETAIL_TRIES = 3
+        private const val GUIDED_HINT = "5 guided photos: tap Start, hold the phone at arm's length and follow the voice. " +
+            "The front camera takes five full-resolution photos (front, your left, your right, chin up, head down) by itself " +
+            "when you hold each pose; an outline shows where your face goes and a diagram shows each pose. Turn the sound on. " +
+            "Soft, even light (a window in front of you) gives the best skin."
         private const val IMAGE_HINT = "Image mode: tap Choose photo and pick a clear, well-lit picture of one face looking at the camera. " +
             "The face comes from the picture; the rest of the head is predicted by the head-shape model."
         private const val COVERAGE_BINS = 24

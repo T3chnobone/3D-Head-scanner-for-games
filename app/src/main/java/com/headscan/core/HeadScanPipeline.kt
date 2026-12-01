@@ -382,7 +382,7 @@ class HeadScanPipeline(private val settings: ScanSettings = ScanSettings()) {
             if (faceTri != null) { if (faceTri[f]) 3.5f else 1f } else 1f + 0.5f * kotlin.math.max(0f, nz)
         }
         val baker = TextureBaker(mesh, normals, atlas)
-        if (s.shineViews || s.matchPhotos) baker.shineSamples = 4
+        if (s.shineViews || s.matchPhotos) baker.shineSamples = if (s.textureSize > 1024) 3 else 4   // (memory)
         val quality = TextureBaker.qualities(keyframes)
         val segment = if (hairFill != null && (s.aiSkin || s.wholeHeadPhoto || s.photoHair)) AiModels.segment else null
         keyframes.forEachIndexed { i, kf ->

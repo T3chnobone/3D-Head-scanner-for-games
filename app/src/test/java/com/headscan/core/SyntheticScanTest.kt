@@ -300,6 +300,16 @@ class SyntheticScanTest {
         } finally { skinMode = false; sideLight = false; images.clear() }
     }
 
+    /** Guided mode builds a 2048 px texture. */
+    @Test
+    fun bigTexture() {
+        skinMode = true
+        try {
+            val r = selfie(1500, hair = HairStyle.NONE, outName = "tex2048", tweak = { it.copy(textureSize = 2048) })
+            assertTrue(r.textureSize == 2048 && r.texture.size == 2048 * 2048)
+        } finally { skinMode = false; images.clear() }
+    }
+
     /** Photos with different exposure / white balance: matching them takes the patchwork out of the face. */
     @Test
     fun photoColoursMatched() {
