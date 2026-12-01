@@ -456,8 +456,10 @@ class SelfieHead(
     /** 0..1 hair colour amount for texturing (scalp coverage, or 1 on the hanging hair), with stubble speckle on shaved hair. */
     fun hairColorAmount(x: Float, y: Float, z: Float): Float {
         if (hairStyle == HairStyle.CURTAINS) return hairColorRaw(x, y, z)   // ears are under the hair
-        val onEar = 1f - smoothstep(0.001f, 0.006f, earSdf(x, y, z))
-        return hairColorRaw(x, y, z) * (1f - onEar)
+        // The ear from the fitted head model (its real shape), falling back to the built-in ear shape without one.
+        val raw = hairColorRaw(x, y, z)
+        if (raw <= 0f) return 0f
+        return raw * (1f - onEar(x, y, z))
     }
 
     private fun hairColorRaw(x: Float, y: Float, z: Float): Float {
@@ -548,6 +550,13 @@ class SelfieHead(
         val body = ellipsoid(lx - 0.007f * s - flare, yy, zz + 0.002f * s, 0.0105f * s, 0.034f * s, 0.02f * s)
         val bowl = ellipsoid(lx - 0.016f * s - flare, yy + 0.002f * s, zz + 0.004f * s, 0.0082f * s, 0.024f * s, 0.012f * s)
         return max(body, -bowl)
+    }
+
+    /** 0..1 how close a point is to the ear (1 within about 3.5 cm of its centre), for keeping spikes off it. */
+    private fun nearEar(x: Float, y: Float, z: Float): Float {
+        val dx = abs(x - headCx) - earSkullX; val dy = (y - earY) / 1.3f; val dz = z - earZ
+        val d = sqrt(dx * dx + dy * dy + dz * dz)
+        return 1f - smoothstep(0.03f * earScale, 0.042f * earScale, d)
     }
 
     /** 0..1: short styles are cut back around the ears so the ears show. */
@@ -1054,6 +1063,7 @@ class SelfieHead(
             if (dy < 0.05f) continue
             val px = headCx + dx * rx; val py = headCy + dy * ry; val pz = headCz + dz * rz
             if (py < hairlineY(px, pz) + 0.008f) continue
+            if (nearEar(px, py, pz) > 0f) continue                  // no spikes growing over the ears
             val j1 = hash(i, 1, 7) - 0.5f; val j2 = hash(i, 3, 5) - 0.5f; val j3 = hash(i, 9, 2)
             val top = smoothstep(0.15f, 0.7f, dy)
             val len = (0.022f + 0.03f * top) * (0.75f + 0.5f * j3)
@@ -1261,7 +1271,8 @@ class SelfieHead(
         if (hairStyle != HairStyle.SIDE_PART && hairStyle != HairStyle.CURTAINS && hairStyle != HairStyle.SPIKY) return 0f
         val d = hairlineY(x, z) - y
         if (d < -0.004f || d > 0.02f) return 0f
-        return smoothstep(-0.004f, 0.001f, d) * (1f - smoothstep(0.002f, 0.012f, d)) * (1f - 0.6f * faceMask(x, y, z))
+        return smoothstep(-0.004f, 0.001f, d) * (1f - smoothstep(0.002f, 0.012f, d)) * (1f - 0.6f * faceMask(x, y, z)) *
+            (1f - onEar(x, y, z))
     }
 
     /** Fills a TSDF volume (bounds chosen to hold head + neck) from [sdf]. */
