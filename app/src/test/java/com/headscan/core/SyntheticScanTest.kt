@@ -199,6 +199,22 @@ class SyntheticScanTest {
             if (s.startsWith("Fusing depth 1/") || !s.contains('/')) println("  [${(p * 100).toInt()}%] $s")
         }
         println("Pipeline took ${System.currentTimeMillis() - t0} ms: ${res.triangleCount} tris, ${res.vertexCount} verts")
+        // Plain depth scans carry a generic skin layer too, so the erase brush shows skin instead of a hole.
+        val under = res.skinUnder
+        assertTrue(under != null && under.size == res.texture.size, "rear scan has a generic skin layer")
+        val sk = under.filter { it != 0 }.groupingBy { it and 0xF0F0F0 }.eachCount().maxByOrNull { it.value }?.key ?: 0
+        println("Rear scan generic skin (most common): #%06X".format(sk and 0xFFFFFF))
+        File("build/" + (name ?: "scan_rear_$target")).mkdirs()
+        File("build/" + (name ?: "scan_rear_$target") + "/skin_under.ppm").outputStream().buffered().use { o ->
+            o.write("P6\n${res.textureSize} ${res.textureSize}\n255\n".toByteArray())
+            for (c in under) { o.write((c shr 16) and 255); o.write((c shr 8) and 255); o.write(c and 255) }
+        }
+        val tris = TextureEraser.Tris.of(res)
+        val hit = TextureEraser.pick(tris, 0f, 0.0f, 1f, 0f, 0f, -1f)
+        if (hit != null) {
+            val erased = TextureEraser.apply(res, listOf(EraseStroke(0.02f, 1f).apply { dabs.add(hit) }))
+            assertTrue(!erased.translucent && erased.texture.all { (it ushr 24) == 255 }, "erasing a rear scan stays solid")
+        }
 
         val out = File("build/" + (name ?: "scan_rear_$target")).apply { mkdirs() }
         File(out, "head.obj").writeText(res.objText())

@@ -475,7 +475,7 @@ class HeadScanPipeline(private val settings: ScanSettings = ScanSettings()) {
             facialHair(baker, texture, hairFill)
         }
         // The generic head under the face, for the preview's erase brush: painted skin (and painted hair) everywhere.
-        val under = hairFill?.let { genericHead(baker, it) }
+        val under = if (hairFill != null) genericHead(baker, hairFill) else genericSkinPlain(baker, texture, cx, cy, cz, frontAngle)
         val net = if (hairFill == null) null else when (s.enhance) {
             Enhance.SHARPEN -> AiModels.sharpen
             Enhance.DENOISE -> AiModels.denoise
@@ -517,6 +517,48 @@ class HeadScanPipeline(private val settings: ScanSettings = ScanSettings()) {
             baker.texelMap { x, y, z -> maxOf(h.onEar(x, y, z), h.noseUnderside(x, y, z), h.nostril(x, y, z)).coerceIn(0f, 1f) }
         }
         return ScanResult(mesh, outNormals, flat, atlas, texture, s.textureSize, hairMask, hairFill?.hair ?: 0, smoothFaces, skinUnder = under, eraseLock = eraseLock)
+    }
+
+    /**
+     * Plain depth scans (no head model): a generic skin layer under the photo for the erase brush. The skin tone is
+     * measured from the cheeks (surface facing the camera, either side of the middle, around the head's centre
+     * height), with pore detail cut from there, and the neck a touch darker.
+     */
+    private fun genericSkinPlain(baker: TextureBaker, texture: IntArray, cx: Float, cy: Float, cz: Float, frontAngle: Float): IntArray {
+        val fx = kotlin.math.sin(frontAngle); val fz = kotlin.math.cos(frontAngle)
+        fun cheek(x: Float, y: Float, z: Float): Boolean {
+            val dx = x - cx; val dz = z - cz
+            val ahead = dx * fx + dz * fz                 // toward the face
+            val side = kotlin.math.abs(dx * fz - dz * fx) // left / right of the middle
+            return ahead > 0.04f && side > 0.022f && side < 0.05f && y > cy - 0.07f && y < cy - 0.01f
+        }
+        fun forehead(x: Float, y: Float, z: Float): Boolean {
+            val dx = x - cx; val dz = z - cz
+            return dx * fx + dz * fz > 0.05f && kotlin.math.abs(dx * fz - dz * fx) < 0.03f && y > cy + 0.02f && y < cy + 0.06f
+        }
+        val skin = baker.robustSeenColor { x, y, z -> cheek(x, y, z) } ?: baker.robustSeenColor { x, y, z -> forehead(x, y, z) }
+            ?: 0xFFC89F86.toInt()
+        val patchSize = 40
+        val patch = baker.skinDetailPatch(texture, { x, y, z -> cheek(x, y, z) }, patchSize)
+        val tile = 0.03f
+        fun sample(a: Float, b: Float): Float {
+            val p = patch!!
+            val u = ((a / tile) % 1f + 1f) % 1f * patchSize; val v = ((b / tile) % 1f + 1f) % 1f * patchSize
+            return p[(v.toInt() % patchSize) * patchSize + (u.toInt() % patchSize)]
+        }
+        val neckY = cy - settings.neckStart
+        val under = IntArray(settings.textureSize * settings.textureSize)
+        baker.mapTexelsT(under) { _, x, y, z, nx, ny, nz, _ ->
+            val shade = 1f - 0.07f * smoothstep(neckY + 0.02f, neckY - 0.02f, y)
+            var d = 0f
+            if (patch != null) {
+                val wx = nx * nx; val wy = ny * ny; val wz = nz * nz
+                d = (sample(y, z) * wx + sample(x, z) * wy + sample(x, y) * wz) / (wx + wy + wz) * 0.85f
+            }
+            fun ch(sh: Int) = (((skin shr sh) and 255) * shade + d).toInt().coerceIn(0, 255)
+            (0xFF shl 24) or (ch(16) shl 16) or (ch(8) shl 8) or ch(0)
+        }
+        return under
     }
 
     /**

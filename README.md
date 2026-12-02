@@ -1,6 +1,6 @@
 # Head Scanner (Android, ARCore Depth)
 
-Version **0.62**. The version is shown in the bottom-right corner of the app and set by `versionName` in `app/build.gradle.kts`.
+Version **0.63**. The version is shown in the bottom-right corner of the app and set by `versionName` in `app/build.gradle.kts`.
 
 Captures a person's head and neck with the phone's rear camera and exports a textured
 low-poly 3D model:
@@ -17,9 +17,11 @@ After processing, a 3D preview appears (drag to spin, pinch to zoom; **Reset vie
 
 In Selfie mode you can also pick a hairstyle for the generic head: **No hair**, **Side parting** (combed over from a side part, visible parting line), **Buzz cut** (speckled stubble), **Mohican** (a strip of tall spikes with stubble on the shaved sides), **Curtains** (centre parting, strands framing the face, jaw length, covers the ears) or **Spiky** (sharp spikes all over the top). Hair is painted with fine strands and goes through the same texture recipe as the face (sharpened, slightly desaturated, low-poly shading). Two sliders at the side of the preview change the hair **colour** (the photo colour, then natural shades from black through browns, auburn, ginger and blondes to grey and white, then the rainbow) and **tone** (dark to light), live. Hair is grown out of the scalp as part of the one mesh, so the triangle limit (1500 / 3500) always includes it. The head and neck skin tone is measured from your cheeks and forehead, and the hair colour from just above your forehead.
 
+**Generic skin on rear scans** (v0.63): plain rear-camera depth scans (when no face was found to fit the head model) now get a generic skin layer too: the skin tone measured from the cheeks, with pore detail cut from there and a slightly darker neck. The Erase brush blends back to it, so erasing a rear scan shows skin instead of a see-through hole.
+
 **Eraser skips ears and nostrils** (v0.62): the Erase brush leaves the ears and the nostrils / underside of the nose as they are, even when a stroke goes over them.
 
-**Erase to skin, no hair by default** (v0.61): the Erase brush on the head preview now blends the photo back to the generic head underneath (the painted skin with its pore detail, and painted hair where there is hair), so rubbing out part of the face leaves plain skin instead of a hole. Heads with no generic layer (plain rear depth scans) still turn see-through. Hair now starts on "No hair"; "Your hair (from photos)" is still in the list.
+**Erase to skin, no hair by default** (v0.61): the Erase brush on the head preview now blends the photo back to the generic head underneath (the painted skin with its pore detail, and painted hair where there is hair), so rubbing out part of the face leaves plain skin instead of a hole. Hair now starts on "No hair"; "Your hair (from photos)" is still in the list.
 
 **Texture review and erase** (v0.60): after a capture, the texture (UV map) that will be wrapped on the head is shown full screen first, with pinch to zoom. Save goes on to the 3D head; Discard starts again. On the head preview, Erase hides everything but the head: one finger rubs parts of the texture out (makes them see-through), two fingers turn and zoom. Sliders set the brush size and strength, Undo takes back the last stroke, and Save or Discard keeps or drops the changes. Erasing is kept in 3D, so it stays in place when the head rebuilds. Saved files keep the see-through parts: the PNG alpha (map_d in the .mtl), alphaMode BLEND in the .glb, and a 32-bit VTF/TGA with $translucent for Source.
 
