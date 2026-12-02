@@ -109,19 +109,21 @@ class ScanResult(
      * layout as [texture]. The preview's erase brush blends back to this. Null = erasing makes the texture see-through.
      */
     val skinUnder: IntArray? = null,
+    /** Per texel, 0..1: how much the erase brush leaves alone (ears and the nostrils / underside of the nose). */
+    val eraseLock: FloatArray? = null,
 ) {
     val canRecolorHair get() = hairMask != null
 
     /** A copy with another texture (same size and layout). */
     fun withTexture(argb: IntArray, translucent: Boolean = this.translucent): ScanResult =
-        ScanResult(mesh, normals, flatShaded, atlas, argb, textureSize, hairMask, hairBase, smoothFaces, headShape, headFit, headSize, translucent, skinUnder)
+        ScanResult(mesh, normals, flatShaded, atlas, argb, textureSize, hairMask, hairBase, smoothFaces, headShape, headFit, headSize, translucent, skinUnder, eraseLock)
 
     /** A copy with the hair recoloured (see [HairColor.recolor]). */
     fun withHairColor(hue: Float?, tone: Float): ScanResult {
         val mask = hairMask ?: return this
         return ScanResult(mesh, normals, flatShaded, atlas, HairColor.recolor(texture, mask, hairBase, hue, tone),
             textureSize, hairMask, hairBase, smoothFaces, headShape, headFit, headSize, translucent,
-            skinUnder?.let { HairColor.recolor(it, mask, hairBase, hue, tone) })
+            skinUnder?.let { HairColor.recolor(it, mask, hairBase, hue, tone) }, eraseLock)
     }
 
     val triangleCount get() = mesh.faceCount
@@ -144,7 +146,7 @@ class ScanResult(
         }
         val m = Mesh(p, mesh.faces)
         val n = if (flatShaded) MeshOps.faceNormals(m) else MeshOps.vertexNormals(m)
-        return ScanResult(m, n, flatShaded, atlas, texture, textureSize, hairMask, hairBase, smoothFaces, headShape, headFit, headSize, translucent, skinUnder)
+        return ScanResult(m, n, flatShaded, atlas, texture, textureSize, hairMask, hairBase, smoothFaces, headShape, headFit, headSize, translucent, skinUnder, eraseLock)
     }
 
     /** Un-indexed triangle arrays for real-time preview: xyz, normal, texture st (t = 0 at the top row). */
@@ -242,7 +244,7 @@ class HeadScanPipeline(private val settings: ScanSettings = ScanSettings()) {
         val size = floatArrayOf(2 * head.rx, used.top - head.minY, head.noseZ - used.zBack)
         val fit = fitNote
         return ScanResult(r.mesh, r.normals, r.flatShaded, r.atlas, r.texture, r.textureSize, r.hairMask, r.hairBase, r.smoothFaces,
-            used, fit, size, skinUnder = r.skinUnder)
+            used, fit, size, skinUnder = r.skinUnder, eraseLock = r.eraseLock)
     }
 
     /** Segmenter labels already worked out for each photo (so the photos aren't labelled twice). */
@@ -509,7 +511,12 @@ class HeadScanPipeline(private val settings: ScanSettings = ScanSettings()) {
         val outNormals = if (flat) MeshOps.faceNormals(mesh) else MeshOps.vertexNormals(mesh)
         progress("Done", 1f)
         val hairMask = hairFill?.let { hf -> baker.texelMap { x, y, z -> hf.head.hairColorAmount(x, y, z) } }
-        return ScanResult(mesh, outNormals, flat, atlas, texture, s.textureSize, hairMask, hairFill?.hair ?: 0, smoothFaces, skinUnder = under)
+        // The erase brush leaves the ears and the nostrils alone (they have their own skin and shading).
+        val eraseLock = hairFill?.let { hf ->
+            val h = hf.head
+            baker.texelMap { x, y, z -> maxOf(h.onEar(x, y, z), h.noseUnderside(x, y, z), h.nostril(x, y, z)).coerceIn(0f, 1f) }
+        }
+        return ScanResult(mesh, outNormals, flat, atlas, texture, s.textureSize, hairMask, hairFill?.hair ?: 0, smoothFaces, skinUnder = under, eraseLock = eraseLock)
     }
 
     /**

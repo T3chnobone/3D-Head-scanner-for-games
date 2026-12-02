@@ -29,7 +29,7 @@ object TextureEraser {
     }
 
     /** Per texel: how much of the texture is kept (1 = untouched, 0 = fully erased). Null when nothing is erased. */
-    fun keepMap(tris: Tris, size: Int, strokes: List<EraseStroke>): FloatArray? {
+    fun keepMap(tris: Tris, size: Int, strokes: List<EraseStroke>, lock: FloatArray? = null): FloatArray? {
         if (strokes.all { it.dabs.isEmpty() || it.strength <= 0f }) return null
         val keep = FloatArray(size * size) { 1f }
         val stroke = FloatArray(size * size)
@@ -43,6 +43,7 @@ object TextureEraser {
                 stroke[t] = 0f
             }
         }
+        if (lock != null) for (i in keep.indices) keep[i] = locked(keep[i], lock[i])
         return keep
     }
 
@@ -121,6 +122,9 @@ object TextureEraser {
         return out
     }
 
+    /** [keep] with the protected amount [lock] (0..1) put back. */
+    fun locked(keep: Float, lock: Float) = keep + (1f - keep) * lock
+
     /** One texel: [c] kept by [k] (0..1), over [u] if given, else fading out. */
     fun blend(c: Int, u: Int?, k: Float): Int {
         if (k >= 1f) return c
@@ -134,7 +138,7 @@ object TextureEraser {
 
     /** A copy of [r] with the strokes erased: the generic head shows through, or (without one) it turns see-through. */
     fun apply(r: ScanResult, strokes: List<EraseStroke>): ScanResult {
-        val keep = keepMap(Tris.of(r), r.textureSize, strokes) ?: return r
+        val keep = keepMap(Tris.of(r), r.textureSize, strokes, r.eraseLock) ?: return r
         val under = r.skinUnder
         return r.withTexture(applyKeep(r.texture, keep, under), translucent = r.translucent || under == null)
     }

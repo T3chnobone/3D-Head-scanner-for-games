@@ -58,6 +58,16 @@ class TextureEraserTest {
             return l[l.size * 95 / 100] - l[l.size * 5 / 100]
         }
         println("cheek spread: photo ${lumaSpread(r.texture)}, generic ${lumaSpread(under)}")
+        // A big stroke over the side of the head and the nose: the ears and the nostrils are left as they were.
+        val lock = assertNotNull(r.eraseLock)
+        val big = EraseStroke(0.06f, 1f)
+        for (dir in listOf(1f, -1f)) TextureEraser.pick(tris, dir, y, 0.0f, -dir, 0f, 0f)?.let { big.dabs.add(it) }
+        TextureEraser.pick(tris, 0f, y - 0.04f, 1f, 0f, 0f, -1f)?.let { big.dabs.add(it) }
+        val wiped = TextureEraser.apply(r, listOf(big))
+        val locked = lock.indices.filter { lock[it] >= 0.999f }
+        println("locked texels: ${locked.size}, changed by the big stroke: ${wiped.texture.indices.count { wiped.texture[it] != r.texture[it] }}")
+        assertTrue(locked.size > 500)
+        for (i in locked) assertEquals(r.texture[i], wiped.texture[i], "ears and nostrils are not erased")
         // Heads without a generic layer (rear scans) turn see-through instead.
         val seeThrough = TextureEraser.applyKeep(r.texture, keepA)
         assertTrue(keepA.indices.any { keepA[it] < 0.01f && alpha(seeThrough[it]) < 5 })

@@ -1861,6 +1861,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
     // Live painting state (erase mode only).
     private var eraseTris: TextureEraser.Tris? = null
     private var eraseBase: IntArray? = null       // texture before erasing (hair colour applied)
+    private val eraseLock get() = pendingResult?.eraseLock
     private var eraseUnder: IntArray? = null      // the generic head it blends back to (null = see-through)
     private var eraseKeep: FloatArray? = null     // kept amount from the finished strokes
     private var eraseLive: FloatArray? = null     // this stroke's brush amount per texel
@@ -1940,7 +1941,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
             val colored = result.withHairColor(hue, tone)
             val base = colored.texture; val under = colored.skinUnder
             val tris = TextureEraser.Tris.of(result)
-            val keep = TextureEraser.keepMap(tris, result.textureSize, strokes) ?: FloatArray(result.textureSize * result.textureSize) { 1f }
+            val keep = TextureEraser.keepMap(tris, result.textureSize, strokes, result.eraseLock) ?: FloatArray(result.textureSize * result.textureSize) { 1f }
             val shown = TextureEraser.applyKeep(base, keep, under)
             withContext(Dispatchers.Main) {
                 if (eraseBackup == null) return@withContext
@@ -1963,7 +1964,8 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         val base = eraseBase!!; val keep = eraseKeep!!; val shown = eraseShown!!; val under = eraseUnder
         for (i in 0 until eraseTouched.size) {
             val t = eraseTouched[i]
-            shown[t] = TextureEraser.blend(base[t], under?.get(t), keep[t] * (1f - stroke.strength * live[t]))
+            val lock = eraseLock?.get(t) ?: 0f
+            shown[t] = TextureEraser.blend(base[t], under?.get(t), TextureEraser.locked(keep[t] * (1f - stroke.strength * live[t]), lock))
         }
         if (eraseTouched.size >= before) queueEraseUpload()
     }
@@ -1987,7 +1989,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         if (keep != null && live != null) {
             for (i in 0 until eraseTouched.size) {
                 val t = eraseTouched[i]
-                keep[t] *= 1f - stroke.strength * live[t]
+                keep[t] = TextureEraser.locked(keep[t] * (1f - stroke.strength * live[t]), eraseLock?.get(t) ?: 0f)
                 live[t] = 0f
             }
         }
@@ -2006,7 +2008,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         val strokes = eraseStrokes.toList()
         eraseBusy = true
         lifecycleScope.launch(Dispatchers.Default) {
-            val keep = TextureEraser.keepMap(tris, result.textureSize, strokes) ?: FloatArray(result.textureSize * result.textureSize) { 1f }
+            val keep = TextureEraser.keepMap(tris, result.textureSize, strokes, result.eraseLock) ?: FloatArray(result.textureSize * result.textureSize) { 1f }
             val shown = TextureEraser.applyKeep(base, keep, eraseUnder)
             withContext(Dispatchers.Main) {
                 if (eraseBackup == null) return@withContext
