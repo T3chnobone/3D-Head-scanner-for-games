@@ -662,6 +662,58 @@ class SelfieHead(
     private fun py(i: Int) = verts[3 * i + 1]
     private fun pz(i: Int) = verts[3 * i + 2]
 
+    /**
+     * The nostrils from the named face points (the four points round each nostril opening): per side, the centre
+     * (x, y, z) and half sizes across (x) and front to back (z). Null without named face points.
+     */
+    private val nostrils: List<FloatArray>? by lazy {
+        if (!namedPoints) return@lazy null
+        listOf(intArrayOf(20, 79, 60, 75), intArrayOf(250, 309, 290, 305)).map { ids ->
+            val cx = ids.map { px(it) }.average().toFloat()
+            val cy = ids.map { py(it) }.average().toFloat()
+            val cz = ids.map { pz(it) }.average().toFloat()
+            val ax = (0.7f * abs(px(ids[1]) - px(ids[0]))).coerceIn(0.0022f, 0.006f)
+            val az = (0.62f * abs(pz(ids[1]) - pz(ids[3]))).coerceIn(0.003f, 0.008f)
+            floatArrayOf(cx, cy, cz, ax, az)
+        }
+    }
+
+    /** Signed distance to the pocket carved for nostril [n] (negative inside). */
+    private fun nostrilPocket(n: FloatArray, x: Float, y: Float, z: Float): Float {
+        val ex = (x - n[0]) / (n[3] * 0.9f); val ey = (y - (n[1] + 0.0015f)) / 0.0035f; val ez = (z - n[2]) / (n[4] * 0.9f)
+        return (sqrt(ex * ex + ey * ey + ez * ez) - 1f) * min(n[3] * 0.9f, 0.0035f)
+    }
+
+    /**
+     * 0..1 how much (x, y, z) is in a nostril opening, seen from below (1 in the dark middle, fading at the rim).
+     * Zero without named face points.
+     */
+    fun nostril(x: Float, y: Float, z: Float): Float {
+        val ns = nostrils ?: return 0f
+        var best = 0f
+        for (n in ns) {
+            if (y < n[1] - 0.007f || y > n[1] + 0.006f) continue
+            val ex = (x - n[0]) / n[3]; val ez = (z - n[2]) / n[4]
+            // Darkest in the middle, shading softly out to the rim.
+            best = max(best, 1f - smoothstep(0.15f, 1.2f, sqrt(ex * ex + ez * ez)))
+        }
+        return best
+    }
+
+    /**
+     * 0..1 the underside of the nose (between the tip, the nose wings and the top of the upper lip), for giving it its
+     * own skin where the photos barely see it. Zero without named face points.
+     */
+    fun noseUnderside(x: Float, y: Float, z: Float): Float {
+        if (!namedPoints) return 0f
+        val half = abs(px(358) - px(129)) / 2 + 0.002f
+        val cx = (px(358) + px(129)) / 2
+        val across = 1f - smoothstep(half - 0.003f, half, abs(x - cx))
+        val height = smoothstep(py(2) - 0.004f, py(2), y) * (1f - smoothstep(py(1) - 0.002f, py(1) + 0.003f, y))
+        val depth = smoothstep(pz(2) - 0.006f, pz(2) - 0.002f, z)
+        return across * height * depth
+    }
+
     /** Lips from the face mesh: centre, half width and half height (mouth corners 61 / 291, lip top 0, lip bottom 17). */
     private val lips: FloatArray? = if (!namedPoints) null else floatArrayOf(
         (px(61) + px(291)) / 2, (py(0) + py(17)) / 2, abs(px(291) - px(61)) / 2, abs(py(0) - py(17)) / 2)
@@ -1008,6 +1060,8 @@ class SelfieHead(
     /** Signed distance of the personalised head: generic head with the real face surface merged in front. */
     fun sdf(x: Float, y: Float, z: Float): Float {
         var base = headAndFace(x, y, z)
+        // Nostril openings: shallow pockets carved up into the underside of the nose.
+        nostrils?.let { ns -> for (n in ns) base = max(base, -nostrilPocket(n, x, y, z)) }
         if (spikes.isNotEmpty()) base = smin(base, spikesSdf(x, y, z), 0.0025f)
         if (locks.isEmpty()) return base
         // Locks lie on top of everything, so a fringe can fall over the upper forehead.

@@ -56,4 +56,51 @@ class FacePointsTest {
         // The lips are a detail area (kept out of skin evening) where the face points put them.
         assertTrue(head.isDetailArea(v[3 * 13], v[3 * 13 + 1], v[3 * 13 + 2]))
     }
+
+    /**
+     * A head from the canonical face, photographed from in front (photos that see the underside of the nose edge-on):
+     * written to build/nose_canonical for a look from below at the nostrils.
+     */
+    @Test
+    fun noseFromBelow() {
+        val (v, t) = canonical()
+        val head = SelfieHead(v, t, HairStyle.NONE)
+        // Two nostril openings, under the nose, one each side.
+        val l = head.nostril(-0.0075f, -0.0155f, 0.061f); val r = head.nostril(0.0075f, -0.0155f, 0.061f)
+        val mid = head.nostril(0f, -0.0155f, 0.061f); val cheek = head.nostril(0.03f, -0.0155f, 0.05f)
+        println("nostril left $l right $r middle $mid cheek $cheek")
+        assertTrue(l > 0.5f && r > 0.5f && mid < 0.3f && cheek == 0f, "nostrils either side of the middle")
+        // Photos: plain skin.
+        val W = 640; val H = 480
+        fun photo(yawDeg: Float, pitchDeg: Float, name: String): Pair<Keyframe, RgbImage> {
+            val ya = Math.toRadians(yawDeg.toDouble()); val pa = Math.toRadians(pitchDeg.toDouble())
+            val d = 0.45f
+            val ex = (d * kotlin.math.cos(pa) * kotlin.math.sin(ya)).toFloat(); val ey = (d * kotlin.math.sin(pa)).toFloat()
+            val ez = (d * kotlin.math.cos(pa) * kotlin.math.cos(ya)).toFloat()
+            // camera looking at the origin, +Y up
+            var fx = -ex; var fy = -ey; var fz = -ez
+            val fl = kotlin.math.sqrt(fx * fx + fy * fy + fz * fz); fx /= fl; fy /= fl; fz /= fl
+            var rx = -fz; var rz = fx; val rl = kotlin.math.sqrt(rx * rx + rz * rz); rx /= rl; rz /= rl
+            val ux = -rz * fy; val uy = rz * fx - rx * fz; val uz = rx * fy
+            val c2w = floatArrayOf(rx, 0f, rz, 0f, ux, uy, uz, 0f, -fx, -fy, -fz, 0f, ex, ey, ez, 1f)
+            val w2c = FloatArray(16)
+            for (i in 0 until 3) for (j in 0 until 3) w2c[j * 4 + i] = c2w[i * 4 + j]
+            for (i in 0 until 3) w2c[12 + i] = -(w2c[i] * c2w[12] + w2c[4 + i] * c2w[13] + w2c[8 + i] * c2w[14])
+            w2c[15] = 1f
+            val ci = Intrinsics(560f, 560f, W / 2f, H / 2f, W, H)
+            val argb = IntArray(W * H) { 0xFFD6A890.toInt() }
+            return Keyframe(c2w, w2c, ShortArray(1), 1, 1, ci.scaledTo(1, 1), ci, name) to RgbImage(W, H, argb)
+        }
+        val shots = listOf(photo(0f, 0f, "f"), photo(-30f, 0f, "l"), photo(30f, 0f, "r"), photo(0f, 15f, "u"))
+        val imgs = shots.associate { it.first.colorRef to it.second }
+        val res = HeadScanPipeline(ScanSettings(targetTriangles = 1500, hairStyle = HairStyle.NONE))
+            .runSelfie(shots.map { it.first }, v, t, { imgs[it.colorRef]!! })
+        val out = java.io.File("build/nose_canonical").apply { mkdirs() }
+        java.io.File(out, "head.obj").writeText(res.objText())
+        java.io.File(out, "head.mtl").writeText(res.mtlText())
+        java.io.File(out, "head_texture.ppm").outputStream().buffered().use { o ->
+            o.write("P6\n${res.textureSize} ${res.textureSize}\n255\n".toByteArray())
+            for (px in res.texture) { o.write((px shr 16) and 255); o.write((px shr 8) and 255); o.write(px and 255) }
+        }
+    }
 }

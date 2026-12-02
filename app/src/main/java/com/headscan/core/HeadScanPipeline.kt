@@ -521,6 +521,7 @@ class HeadScanPipeline(private val settings: ScanSettings = ScanSettings()) {
                 kotlin.math.abs(x - (head.minX + head.maxX) / 2) > 0.2f * (head.maxX - head.minX)
         }
         if (settings.earOwnSkin) earSkin(baker, texture, hf)
+        noseUnderside(baker, texture, hf)
         if (settings.skinTint) tintSkin(baker, texture, hf)
         if (settings.realSkinFill || settings.skinScatter) {
             // Any plain skin on the face: cheeks, forehead, chin sides (not eyes, brows, nose, lips).
@@ -765,6 +766,49 @@ class HeadScanPipeline(private val settings: ScanSettings = ScanSettings()) {
             val g = gain[if (x < head.headCx) 0 else 1] ?: gain[0] ?: gain[1]!!
             fun ch(sh: Int, m: Float): Int { val v = ((c shr sh) and 255).toFloat(); return (v * (1f + (m - 1f) * e)).toInt().coerceIn(0, 255) }
             (c and 0xFF000000.toInt()) or (ch(16, g[0]) shl 16) or (ch(8, g[1]) shl 8) or ch(0, g[2])
+        }
+    }
+
+    /**
+     * The underside of the nose gets its own skin, like the ears: the photos (taken from in front) see it edge-on, so
+     * it came out stretched, with stray highlights and red or white patches. Where no photo saw it well, it takes the
+     * skin colour of the nose itself, a little shaded (it faces down, away from the light), with dark nostril openings
+     * that go a little redder at their rims.
+     */
+    private fun noseUnderside(baker: TextureBaker, texture: IntArray, hf: HairFill) {
+        val head = hf.head
+        // The nose's own skin colour: well-seen nose texels that face forward or up (median by brightness).
+        val sample = ArrayList<Int>()
+        baker.mapTexelsT(texture) { t, x, y, z, _, ny, nz, c ->
+            if (head.noseUnderside(x, y, z) > 0.5f && ny > -0.1f && nz > 0.3f && baker.seenScore(t) > 0.4f) sample.add(c)
+            c
+        }
+        if (sample.size < 20) return
+        fun luma(c: Int) = 0.299f * ((c shr 16) and 255) + 0.587f * ((c shr 8) and 255) + 0.114f * (c and 255)
+        sample.sortBy { luma(it) }
+        // Middle half by brightness: no highlights, no shadow.
+        var r = 0f; var g = 0f; var b = 0f; var n = 0
+        for (i in sample.size / 4 until sample.size * 3 / 4) { val c = sample[i]; r += (c shr 16) and 255; g += (c shr 8) and 255; b += c and 255; n++ }
+        r /= n; g /= n; b /= n
+        baker.mapTexelsT(texture) { t, x, y, z, _, ny, _, c ->
+            val region = head.noseUnderside(x, y, z)
+            val hole = head.nostril(x, y, z)
+            if (region <= 0f && hole <= 0f) return@mapTexelsT c
+            // Keep a photo that really saw the underside (the chin-up guided photo, for one).
+            val keep = 1f - smoothstep(0.45f, 0.7f, baker.seenScore(t))
+            // The underside: shaded nose skin (it faces down, away from the light).
+            val w = region * smoothstep(-0.15f, -0.5f, ny) * keep
+            // The openings: very dark inside, a little redder at the rim; on every side of the pocket, not just
+            // the parts that face down.
+            val wn = hole * keep
+            if (w <= 0.01f && wn <= 0.01f) return@mapTexelsT c
+            val rim = hole * (1f - hole) * 4f
+            fun ch(sh: Int, skinV: Float, redden: Float): Int {
+                var v = ((c shr sh) and 255) * (1f - w) + skinV * 0.8f * w
+                v = v * (1f - 0.82f * wn) + skinV * 0.12f * 0.82f * wn
+                return (v * (1f + redden * rim * wn)).toInt().coerceIn(0, 255)
+            }
+            (0xFF shl 24) or (ch(16, r, 0.1f) shl 16) or (ch(8, g, -0.05f) shl 8) or ch(0, b, -0.05f)
         }
     }
 
