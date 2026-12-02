@@ -21,6 +21,11 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent" />
 
+    <com.headscan.BrushRingView
+        android:id="@+id/brush_ring"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
     <LinearLayout
         android:id="@+id/color_sliders"
         android:layout_width="wrap_content"
@@ -333,6 +338,12 @@
                 android:orientation="horizontal">
 
                 <Button
+                    android:id="@+id/edit_erase"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Erase" />
+
+                <Button
                     android:id="@+id/edit_reset"
                     style="?android:attr/borderlessButtonStyle"
                     android:layout_width="wrap_content"
@@ -375,6 +386,116 @@
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1" />
+        </LinearLayout>
+    </LinearLayout>
+    <!-- Erase mode: only the head and these controls are on screen. -->
+    <LinearLayout
+        android:id="@+id/erase_panel"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
+        android:layout_margin="16dp"
+        android:background="@drawable/panel_bg"
+        android:orientation="vertical"
+        android:padding="12dp"
+        android:visibility="gone">
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="4dp"
+            android:alpha="0.8"
+            android:text="One finger erases. Two fingers turn and zoom."
+            android:textColor="@android:color/white"
+            android:textSize="13sp" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="80dp"
+                android:layout_height="wrap_content"
+                android:text="Size"
+                android:textColor="@android:color/white"
+                android:textSize="13sp" />
+
+            <SeekBar
+                android:id="@+id/erase_size"
+                android:layout_width="0dp"
+                android:layout_height="40dp"
+                android:layout_weight="1"
+                android:max="100"
+                android:progress="40" />
+
+            <TextView
+                android:id="@+id/erase_size_value"
+                android:layout_width="56dp"
+                android:layout_height="wrap_content"
+                android:gravity="end"
+                android:textColor="@android:color/white"
+                android:textSize="13sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="80dp"
+                android:layout_height="wrap_content"
+                android:text="Strength"
+                android:textColor="@android:color/white"
+                android:textSize="13sp" />
+
+            <SeekBar
+                android:id="@+id/erase_strength"
+                android:layout_width="0dp"
+                android:layout_height="40dp"
+                android:layout_weight="1"
+                android:max="100"
+                android:progress="50" />
+
+            <TextView
+                android:id="@+id/erase_strength_value"
+                android:layout_width="56dp"
+                android:layout_height="wrap_content"
+                android:gravity="end"
+                android:textColor="@android:color/white"
+                android:textSize="13sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/erase_undo"
+                style="?android:attr/borderlessButtonStyle"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Undo"
+                android:textColor="@android:color/white" />
+
+            <Button
+                android:id="@+id/erase_discard"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="8dp"
+                android:layout_weight="1"
+                android:text="Discard" />
+
+            <Button
+                android:id="@+id/erase_save"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Save" />
         </LinearLayout>
     </LinearLayout>
 </FrameLayout>

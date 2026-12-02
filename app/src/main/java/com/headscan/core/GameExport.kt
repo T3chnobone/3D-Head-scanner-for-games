@@ -70,7 +70,8 @@ object GameExport {
         val json = """{"asset":{"version":"2.0","generator":"3D Head Scanner"},"scene":0,"scenes":[{"nodes":[0]}],""" +
             """"nodes":[{"name":"$safe","mesh":0}],""" +
             """"meshes":[{"name":"$safe","primitives":[{"attributes":{"POSITION":0,"NORMAL":1,"TEXCOORD_0":2},"material":0,"mode":4}]}],""" +
-            """"materials":[{"name":"${HeadScanPipeline.MATERIAL}","pbrMetallicRoughness":{"baseColorTexture":{"index":0},"metallicFactor":0.0,"roughnessFactor":0.9}}],""" +
+            """"materials":[{"name":"${HeadScanPipeline.MATERIAL}","pbrMetallicRoughness":{"baseColorTexture":{"index":0},"metallicFactor":0.0,"roughnessFactor":0.9}""" +
+            (if (r.translucent) ""","alphaMode":"BLEND"""" else "") + """}],""" +
             """"textures":[{"source":0,"sampler":0}],"samplers":[{"magFilter":9729,"minFilter":9987,"wrapS":33071,"wrapT":33071}],""" +
             """"images":[{"bufferView":3,"mimeType":"image/png"}],""" +
             """"accessors":[""" +
@@ -141,20 +142,24 @@ object GameExport {
         append("\$collisionmodel \"$name.smd\" {\n    \$mass 5\n}\n")
     }
 
-    fun vmt(name: String): String =
-        "\"VertexLitGeneric\"\n{\n\t\"\$basetexture\" \"${materialDir(name)}$name\"\n\t\"\$surfaceprop\" \"flesh\"\n}\n"
+    fun vmt(name: String, translucent: Boolean = false): String =
+        "\"VertexLitGeneric\"\n{\n\t\"\$basetexture\" \"${materialDir(name)}$name\"\n\t\"\$surfaceprop\" \"flesh\"\n" +
+            (if (translucent) "\t\"\$translucent\" \"1\"\n" else "") + "}\n"
 
-    /** 24-bit uncompressed TGA (bottom-up rows), for tools such as vtex or VTFEdit. */
-    fun tga(argb: IntArray, size: Int): ByteArray {
-        val out = ByteArray(18 + size * size * 3)
+    /** Uncompressed TGA (bottom-up rows), for tools such as vtex or VTFEdit: 24-bit, or 32-bit with [alpha]. */
+    fun tga(argb: IntArray, size: Int, alpha: Boolean = false): ByteArray {
+        val bpp = if (alpha) 4 else 3
+        val out = ByteArray(18 + size * size * bpp)
         out[2] = 2
         out[12] = (size and 255).toByte(); out[13] = (size shr 8).toByte()
         out[14] = (size and 255).toByte(); out[15] = (size shr 8).toByte()
-        out[16] = 24
+        out[16] = (8 * bpp).toByte()
+        if (alpha) out[17] = 8
         var o = 18
         for (y in size - 1 downTo 0) for (x in 0 until size) {
             val c = argb[y * size + x]
             out[o++] = (c and 255).toByte(); out[o++] = ((c shr 8) and 255).toByte(); out[o++] = ((c shr 16) and 255).toByte()
+            if (alpha) out[o++] = ((c ushr 24) and 255).toByte()
         }
         return out
     }
@@ -163,7 +168,7 @@ object GameExport {
      * VTF 7.2, BGR888 (uncompressed, so no colour loss), with a full mipmap chain. Source loads it directly;
      * no vtex step is needed.
      */
-    fun vtf(argb: IntArray, size: Int): ByteArray {
+    fun vtf(argb: IntArray, size: Int, alpha: Boolean = false): ByteArray {
         require(size > 0 && size and (size - 1) == 0) { "VTF needs a power-of-two texture" }
         val mips = ArrayList<IntArray>()
         mips.add(argb)
@@ -172,23 +177,24 @@ object GameExport {
             val prev = mips.last(); val h = s / 2
             val next = IntArray(h * h)
             for (y in 0 until h) for (x in 0 until h) {
-                var r = 0; var g = 0; var b = 0
+                var r = 0; var g = 0; var b = 0; var a = 0
                 for (dy in 0..1) for (dx in 0..1) {
                     val c = prev[(2 * y + dy) * s + 2 * x + dx]
-                    r += (c shr 16) and 255; g += (c shr 8) and 255; b += c and 255
+                    r += (c shr 16) and 255; g += (c shr 8) and 255; b += c and 255; a += (c ushr 24) and 255
                 }
-                next[y * h + x] = (0xFF shl 24) or ((r / 4) shl 16) or ((g / 4) shl 8) or (b / 4)
+                next[y * h + x] = ((if (alpha) a / 4 else 255) shl 24) or ((r / 4) shl 16) or ((g / 4) shl 8) or (b / 4)
             }
             mips.add(next); s = h
         }
         var dataLen = 0
-        for (m in mips) dataLen += m.size * 3
+        val bpp = if (alpha) 4 else 3
+        for (m in mips) dataLen += m.size * bpp
         val buf = ByteBuffer.allocate(80 + dataLen).order(ByteOrder.LITTLE_ENDIAN)
         buf.put('V'.code.toByte()); buf.put('T'.code.toByte()); buf.put('F'.code.toByte()); buf.put(0)
         buf.putInt(7); buf.putInt(2)              // version 7.2
         buf.putInt(80)                            // header size
         buf.putShort(size.toShort()); buf.putShort(size.toShort())
-        buf.putInt(0x0100 or 0x0200)              // flags: NOMIP off; CLAMPS | CLAMPT
+        buf.putInt(0x0100 or 0x0200 or (if (alpha) 0x2000 else 0))   // flags: CLAMPS | CLAMPT (| EIGHTBITALPHA)
         buf.putShort(1); buf.putShort(0)          // frames, first frame
         buf.put(ByteArray(4))
         var rr = 0.0; var gg = 0.0; var bb = 0.0
@@ -197,7 +203,7 @@ object GameExport {
         buf.putFloat(Math.pow(rr, 2.2).toFloat()); buf.putFloat(Math.pow(gg, 2.2).toFloat()); buf.putFloat(Math.pow(bb, 2.2).toFloat())
         buf.put(ByteArray(4))
         buf.putFloat(1f)                          // bumpmap scale
-        buf.putInt(3)                             // high-res format: BGR888
+        buf.putInt(if (alpha) 12 else 3)          // high-res format: BGRA8888 or BGR888
         buf.put(mips.size.toByte())
         buf.putInt(-1)                            // no low-res thumbnail
         buf.put(0); buf.put(0)
@@ -205,6 +211,7 @@ object GameExport {
         buf.position(80)
         for (m in mips.indices.reversed()) for (c in mips[m]) {   // smallest mip first
             buf.put((c and 255).toByte()); buf.put(((c shr 8) and 255).toByte()); buf.put(((c shr 16) and 255).toByte())
+            if (alpha) buf.put(((c ushr 24) and 255).toByte())
         }
         return buf.array()
     }

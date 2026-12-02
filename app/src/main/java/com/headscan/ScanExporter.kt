@@ -67,9 +67,9 @@ object ScanExporter {
             writers += Entry("${name}_idle.smd", bin) { out -> out.write(GameExport.smdIdle().toByteArray()) }
             writers += Entry("$name.qc", bin) { out -> out.write(GameExport.qc(name).toByteArray()) }
             writers += Entry("README_Source.txt", "text/plain") { out -> out.write(GameExport.sourceReadme(name).toByteArray()) }
-            writers += Entry("$name.vmt", bin, matDir) { out -> out.write(GameExport.vmt(name).toByteArray()) }
-            writers += Entry("$name.vtf", bin, matDir) { out -> out.write(GameExport.vtf(result.texture, result.textureSize)) }
-            writers += Entry("$name.tga", bin, matDir) { out -> out.write(GameExport.tga(result.texture, result.textureSize)) }
+            writers += Entry("$name.vmt", bin, matDir) { out -> out.write(GameExport.vmt(name, result.translucent).toByteArray()) }
+            writers += Entry("$name.vtf", bin, matDir) { out -> out.write(GameExport.vtf(result.texture, result.textureSize, result.translucent)) }
+            writers += Entry("$name.tga", bin, matDir) { out -> out.write(GameExport.tga(result.texture, result.textureSize, result.translucent)) }
         }
         alignmentCheck?.let { bmp ->
             writers += Entry(CHECK_NAME, "image/jpeg") { out -> bmp.compress(Bitmap.CompressFormat.JPEG, 90, out) }

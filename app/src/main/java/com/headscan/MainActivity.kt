@@ -60,6 +60,10 @@ import com.headscan.core.RgbImage
 import com.headscan.core.ScanException
 import com.headscan.core.ScanSettings
 import com.headscan.core.Sharpness
+import com.headscan.core.EraseDab
+import com.headscan.core.EraseStroke
+import com.headscan.core.IntList
+import com.headscan.core.TextureEraser
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -225,6 +229,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         }
         setupShapeEditor()
         setupHairColorSliders()
+        setupEraser()
         findViewById<View>(R.id.settings_button).setOnClickListener { showSettings() }
         findViewById<TextView>(R.id.minimise_button).setOnClickListener { v -> setMinimised(!minimised, v as TextView) }
 
@@ -899,7 +904,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                     // Keep the measured head for rebuilds (hairstyle, style), so it isn't measured again.
                     lastSettings = settings.copy(headShape = result.headShape)
                     lastFit = result.headFit
-                    enterPreview(result, check, fresh = true)
+                    reviewTexture(result, check)
                 }
             } catch (e: Throwable) {
                 withContext(Dispatchers.Main) {
@@ -1005,10 +1010,11 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         secondaryButton.isEnabled = false
         showStatus("Saving…")
         val check = pendingCheck
+        val strokes = eraseStrokes.toList()
         lifecycleScope.launch(Dispatchers.IO) {
             try {
                 val format = saveFormat
-                val saved = ScanExporter.save(this@MainActivity, result, name, check, format)
+                val saved = ScanExporter.save(this@MainActivity, TextureEraser.apply(result, strokes), name, check, format)
                 withContext(Dispatchers.Main) {
                     pendingCheck = null
                     savedUris = saved.uris
@@ -1179,11 +1185,12 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
     /** Recolours the preview texture in the background; only the latest slider position is applied. */
     private fun refreshHairColor() {
         val base = pendingResult ?: return
-        if (!base.canRecolorHair) return
+        val strokes = eraseStrokes.toList()
+        if (!base.canRecolorHair && strokes.isEmpty()) return
         val hue = hairHue; val tone = hairTone
         recolorJob?.cancel()
         recolorJob = lifecycleScope.launch(Dispatchers.Default) {
-            val recolored = base.withHairColor(hue, tone)
+            val recolored = TextureEraser.apply(base.withHairColor(hue, tone), strokes)
             if (kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive == true) {
                 previewView.replaceTexture(recolored.texture, recolored.textureSize)
             }
@@ -1256,7 +1263,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                 withContext(Dispatchers.Main) {
                     lastSettings = settings.copy(headShape = result.headShape)
                     lastFit = result.headFit
-                    enterPreview(result, check, fresh = true)
+                    reviewTexture(result, check)
                 }
             } catch (e: Throwable) {
                 Breadcrumb.clear(this@MainActivity)
@@ -1301,7 +1308,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                 withContext(Dispatchers.Main) {
                     lastSettings = settings.copy(headShape = result.headShape)
                     lastFit = result.headFit
-                    enterPreview(result, check, fresh = true)
+                    reviewTexture(result, check)
                 }
             } catch (e: Throwable) {
                 withContext(Dispatchers.Main) {
@@ -1467,12 +1474,15 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         val bottomPanel = findViewById<View>(R.id.bottom_panel)
         val version = findViewById<View>(R.id.version_text)
         val topPanel = findViewById<View>(R.id.top_panel)
+        val erasePanel = findViewById<View>(R.id.erase_panel)
         val base = (16 * resources.displayMetrics.density).toInt()
         val versionBase = (version.layoutParams as ViewGroup.MarginLayoutParams).bottomMargin
         ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             (topPanel.layoutParams as ViewGroup.MarginLayoutParams).topMargin = base + bars.top
             (bottomPanel.layoutParams as ViewGroup.MarginLayoutParams).bottomMargin = base + bars.bottom
+            (erasePanel.layoutParams as ViewGroup.MarginLayoutParams).bottomMargin = base + bars.bottom
+            erasePanel.requestLayout()
             (version.layoutParams as ViewGroup.MarginLayoutParams).bottomMargin = versionBase + bars.bottom
             topPanel.requestLayout(); bottomPanel.requestLayout(); version.requestLayout()
             insets
@@ -1537,7 +1547,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         previewView.visibility = View.VISIBLE
         previewView.onResume()
         previewView.show(result)
-        if (fresh) resetShape(lastSettings.hairStyle)
+        if (fresh) { resetShape(lastSettings.hairStyle); eraseStrokes.clear() }
         editDirty = false
         applyButton.isEnabled = false
         val selfieEdits = selfieInput != null
@@ -1694,6 +1704,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         if (wasRunning) surfaceView.onPause()
         pendingResult = null
         pendingCheck?.recycle(); pendingCheck = null
+        eraseStrokes.clear()
         selfieInput = null
         rearInput = null
         sideShotBusy = false
@@ -1767,6 +1778,264 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
     private fun showFatal(text: String) {
         statusText.text = text
         actionButton.isEnabled = false
+    }
+
+
+    // ------------------------------------------------------------------ texture review and erase brush
+
+    /**
+     * Straight after a capture: the texture (UV map) that will be wrapped on the head, full screen.
+     * Save goes on to the 3D head; Discard throws the scan away.
+     */
+    private fun reviewTexture(result: ScanResult, check: android.graphics.Bitmap?) {
+        val d = resources.displayMetrics.density
+        fun px(v: Int) = (v * d).toInt()
+        val dialog = android.app.Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+        val bmp = android.graphics.Bitmap.createBitmap(result.texture, result.textureSize, result.textureSize, android.graphics.Bitmap.Config.ARGB_8888)
+        val box = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setBackgroundColor(0xFF000000.toInt())
+            setPadding(px(16), px(16), px(16), px(16))
+        }
+        box.addView(TextView(this).apply {
+            text = "Your head texture"
+            textSize = 20f
+            setTextColor(0xFFFFFFFF.toInt())
+        })
+        box.addView(TextView(this).apply {
+            text = "This is the image (UV map) that gets wrapped onto the 3D head: ${result.textureSize}×${result.textureSize} px. " +
+                "Save to see it on the head, or Discard to start again."
+            textSize = 14f
+            alpha = 0.8f
+            setTextColor(0xFFFFFFFF.toInt())
+            setPadding(0, px(4), 0, px(8))
+        })
+        box.addView(ZoomImageView(this).apply { setImageBitmap(bmp) },
+            android.widget.LinearLayout.LayoutParams(android.widget.LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        box.addView(TextView(this).apply {
+            text = "Pinch to zoom in on the texture."
+            textSize = 12f
+            alpha = 0.6f
+            setTextColor(0xFFFFFFFF.toInt())
+            setPadding(0, px(4), 0, px(4))
+        })
+        val buttons = android.widget.LinearLayout(this).apply { orientation = android.widget.LinearLayout.HORIZONTAL }
+        val discard = Button(this).apply { text = "Discard" }
+        val keep = Button(this).apply { text = "Save" }
+        buttons.addView(discard, android.widget.LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = px(8) })
+        buttons.addView(keep, android.widget.LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        box.addView(buttons)
+        dialog.setContentView(box)
+        dialog.setCancelable(false)
+        ViewCompat.setOnApplyWindowInsetsListener(box) { v, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            v.setPadding(px(16), px(16) + bars.top, px(16), px(16) + bars.bottom)
+            insets
+        }
+        var done = false
+        keep.setOnClickListener {
+            if (done) return@setOnClickListener
+            done = true
+            dialog.dismiss()
+            enterPreview(result, check, fresh = true)
+        }
+        discard.setOnClickListener {
+            if (done) return@setOnClickListener
+            done = true
+            dialog.dismiss()
+            check?.recycle()
+            resetScan()
+            showShineTip()
+        }
+        dialog.setOnDismissListener { bmp.recycle() }
+        dialog.show()
+    }
+
+    /** All erase strokes on the current head (kept in 3D, so they survive rebuilds of the head). */
+    private val eraseStrokes = ArrayList<EraseStroke>()
+    /** While erase mode is open: the strokes as they were when it opened (for Discard), else null. */
+    private var eraseBackup: List<EraseStroke>? = null
+    private lateinit var erasePanel: View
+    private lateinit var eraseSize: SeekBar
+    private lateinit var eraseStrength: SeekBar
+    // Live painting state (erase mode only).
+    private var eraseTris: TextureEraser.Tris? = null
+    private var eraseBase: IntArray? = null       // texture before erasing (hair colour applied)
+    private var eraseKeep: FloatArray? = null     // kept amount from the finished strokes
+    private var eraseLive: FloatArray? = null     // this stroke's brush amount per texel
+    private var eraseShown: IntArray? = null      // what is on screen
+    private val eraseTouched = IntList(4096)
+    private var eraseStroke: EraseStroke? = null
+    private var eraseUploadQueued = false
+    private var eraseBusy = false
+
+    private fun brushRadius() = 0.003f * Math.pow(10.0, eraseSize.progress / 100.0).toFloat()     // 3 mm .. 3 cm
+    private fun brushStrength() = 0.05f + 0.95f * eraseStrength.progress / 100f
+
+    private fun setupEraser() {
+        erasePanel = findViewById(R.id.erase_panel)
+        eraseSize = findViewById(R.id.erase_size)
+        eraseStrength = findViewById(R.id.erase_strength)
+        val ring = findViewById<BrushRingView>(R.id.brush_ring)
+        previewView.ringView = ring
+        val sizeText = findViewById<TextView>(R.id.erase_size_value)
+        val strengthText = findViewById<TextView>(R.id.erase_strength_value)
+        fun labels() {
+            sizeText.text = "%.1f cm".format(brushRadius() * 200)
+            strengthText.text = "${(brushStrength() * 100).toInt()}%"
+            previewView.brushRadius = brushRadius()
+        }
+        eraseSize.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar, p: Int, fromUser: Boolean) {
+                labels()
+                // Show the brush size on the head while the slider moves.
+                if (fromUser) ring.showAt(previewView.width / 2f, previewView.height / 2f, brushRadius() * previewView.pixelsPerMetre())
+            }
+            override fun onStartTrackingTouch(sb: SeekBar) {}
+            override fun onStopTrackingTouch(sb: SeekBar) { ring.hide() }
+        })
+        eraseStrength.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar, p: Int, fromUser: Boolean) = labels()
+            override fun onStartTrackingTouch(sb: SeekBar) {}
+            override fun onStopTrackingTouch(sb: SeekBar) {}
+        })
+        labels()
+        findViewById<View>(R.id.edit_erase).setOnClickListener { enterEraseMode() }
+        findViewById<View>(R.id.erase_save).setOnClickListener { exitEraseMode(keep = true) }
+        findViewById<View>(R.id.erase_discard).setOnClickListener { exitEraseMode(keep = false) }
+        findViewById<View>(R.id.erase_undo).setOnClickListener { undoErase() }
+        previewView.onEraseStart = {
+            if (eraseKeep != null && !eraseBusy) {
+                eraseStroke = EraseStroke(brushRadius(), brushStrength()).also { eraseStrokes.add(it) }
+            }
+        }
+        previewView.onEraseDab = { dab -> eraseDab(dab) }
+        previewView.onEraseEnd = { finishEraseStroke() }
+        onBackPressedDispatcher.addCallback(this, object : androidx.activity.OnBackPressedCallback(false) {
+            override fun handleOnBackPressed() { exitEraseMode(keep = false) }
+        }.also { eraseBack = it })
+    }
+
+    private var eraseBack: androidx.activity.OnBackPressedCallback? = null
+
+    /** Erase mode: everything but the head is hidden, and the finger paints the texture see-through. */
+    private fun enterEraseMode() {
+        val result = pendingResult ?: return
+        if (state != State.PREVIEW || eraseBackup != null) return
+        if (rebuildJob != null || editDirty) { showStatus("Wait for the head to finish updating, then press Erase."); return }
+        eraseBackup = eraseStrokes.toList()
+        eraseBusy = true
+        findViewById<View>(R.id.top_panel).visibility = View.GONE
+        findViewById<View>(R.id.bottom_panel).visibility = View.GONE
+        findViewById<View>(R.id.version_text).visibility = View.GONE
+        colorSliders.visibility = View.GONE
+        erasePanel.visibility = View.VISIBLE
+        previewView.brushRadius = brushRadius()
+        previewView.eraseMode = true
+        eraseBack?.isEnabled = true
+        val strokes = eraseStrokes.toList()
+        val hue = hairHue; val tone = hairTone
+        lifecycleScope.launch(Dispatchers.Default) {
+            val base = result.withHairColor(hue, tone).texture
+            val tris = TextureEraser.Tris.of(result)
+            val keep = TextureEraser.keepMap(tris, result.textureSize, strokes) ?: FloatArray(result.textureSize * result.textureSize) { 1f }
+            val shown = TextureEraser.applyKeep(base, keep)
+            withContext(Dispatchers.Main) {
+                if (eraseBackup == null) return@withContext
+                eraseBase = base; eraseTris = tris; eraseKeep = keep; eraseShown = shown
+                eraseLive = FloatArray(keep.size)
+                eraseBusy = false
+            }
+        }
+    }
+
+    private fun eraseDab(dab: EraseDab) {
+        val stroke = eraseStroke ?: return
+        val tris = eraseTris ?: return
+        val live = eraseLive ?: return
+        val size = pendingResult?.textureSize ?: return
+        stroke.dabs.add(dab)
+        val before = eraseTouched.size
+        TextureEraser.stamp(tris, size, dab, stroke.radius, live, eraseTouched)
+        // Update the texels this stroke has reached (all of them: a later dab can raise an earlier texel).
+        val base = eraseBase!!; val keep = eraseKeep!!; val shown = eraseShown!!
+        for (i in 0 until eraseTouched.size) {
+            val t = eraseTouched[i]
+            val k = keep[t] * (1f - stroke.strength * live[t])
+            val c = base[t]
+            shown[t] = (((((c ushr 24) and 255) * k + 0.5f).toInt().coerceIn(0, 255)) shl 24) or (c and 0xFFFFFF)
+        }
+        if (eraseTouched.size >= before) queueEraseUpload()
+    }
+
+    /** Sends the erased texture to the preview at most every 50 ms. */
+    private fun queueEraseUpload() {
+        if (eraseUploadQueued) return
+        eraseUploadQueued = true
+        previewView.postDelayed({
+            eraseUploadQueued = false
+            val shown = eraseShown ?: return@postDelayed
+            val size = pendingResult?.textureSize ?: return@postDelayed
+            previewView.replaceTexture(shown, size)
+        }, 50)
+    }
+
+    private fun finishEraseStroke() {
+        val stroke = eraseStroke ?: return
+        eraseStroke = null
+        val keep = eraseKeep; val live = eraseLive
+        if (keep != null && live != null) {
+            for (i in 0 until eraseTouched.size) {
+                val t = eraseTouched[i]
+                keep[t] *= 1f - stroke.strength * live[t]
+                live[t] = 0f
+            }
+        }
+        eraseTouched.clear()
+        if (stroke.dabs.isEmpty()) eraseStrokes.remove(stroke)
+    }
+
+    /** Takes back the last stroke made in this erase session. */
+    private fun undoErase() {
+        val backup = eraseBackup ?: return
+        if (eraseBusy || eraseStrokes.size <= backup.size) return
+        eraseStrokes.removeAt(eraseStrokes.size - 1)
+        val result = pendingResult ?: return
+        val tris = eraseTris ?: return
+        val base = eraseBase ?: return
+        val strokes = eraseStrokes.toList()
+        eraseBusy = true
+        lifecycleScope.launch(Dispatchers.Default) {
+            val keep = TextureEraser.keepMap(tris, result.textureSize, strokes) ?: FloatArray(result.textureSize * result.textureSize) { 1f }
+            val shown = TextureEraser.applyKeep(base, keep)
+            withContext(Dispatchers.Main) {
+                if (eraseBackup == null) return@withContext
+                eraseKeep = keep; eraseShown = shown
+                eraseBusy = false
+                previewView.replaceTexture(shown, result.textureSize)
+            }
+        }
+    }
+
+    private fun exitEraseMode(keep: Boolean) {
+        val backup = eraseBackup ?: return
+        finishEraseStroke()
+        if (!keep) { eraseStrokes.clear(); eraseStrokes.addAll(backup) }
+        eraseBackup = null
+        eraseBack?.isEnabled = false
+        eraseBase = null; eraseKeep = null; eraseLive = null; eraseShown = null; eraseTris = null
+        eraseBusy = false
+        previewView.eraseMode = false
+        erasePanel.visibility = View.GONE
+        findViewById<View>(R.id.top_panel).visibility = View.VISIBLE
+        findViewById<View>(R.id.bottom_panel).visibility = View.VISIBLE
+        findViewById<View>(R.id.version_text).visibility = View.VISIBLE
+        colorSliders.visibility = if (pendingResult?.canRecolorHair == true) View.VISIBLE else View.GONE
+        refreshHairColor()
+        // The view without erasing has to come back after Discard even when there is no hair colour to apply.
+        if (eraseStrokes.isEmpty()) pendingResult?.let { r -> previewView.replaceTexture(r.withHairColor(hairHue, hairTone).texture, r.textureSize) }
+        val n = eraseStrokes.size
+        if (keep) showStatus(previewText(pendingResult) + if (n > 0) "\nErased parts are saved as see-through (PNG alpha)." else "")
     }
 
     companion object {

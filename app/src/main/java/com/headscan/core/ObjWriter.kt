@@ -59,7 +59,7 @@ object ObjWriter {
         return sb.toString()
     }
 
-    fun mtl(materialName: String, textureFileName: String): String = buildString {
+    fun mtl(materialName: String, textureFileName: String, alpha: Boolean = false): String = buildString {
         append("# Head scan material\n")
         append("newmtl ").append(materialName).append('\n')
         append("Ka 1.000 1.000 1.000\n")
@@ -69,5 +69,7 @@ object ObjWriter {
         append("d 1.0\n")
         append("illum 1\n")
         append("map_Kd ").append(textureFileName).append('\n')
+        // Erased (see-through) parts: the PNG's alpha is the transparency.
+        if (alpha) append("map_d ").append(textureFileName).append('\n')
     }
 }

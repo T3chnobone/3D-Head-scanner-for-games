@@ -102,14 +102,20 @@ class ScanResult(
     val headFit: HeadFit.Result? = null,
     /** Selfie mode: head width / height (top to chin) / depth (nose to back), metres. */
     val headSize: FloatArray? = null,
+    /** Parts of the texture were erased in the preview: its alpha matters, so exports turn transparency on. */
+    val translucent: Boolean = false,
 ) {
     val canRecolorHair get() = hairMask != null
+
+    /** A copy with another texture (same size and layout). */
+    fun withTexture(argb: IntArray, translucent: Boolean = this.translucent): ScanResult =
+        ScanResult(mesh, normals, flatShaded, atlas, argb, textureSize, hairMask, hairBase, smoothFaces, headShape, headFit, headSize, translucent)
 
     /** A copy with the hair recoloured (see [HairColor.recolor]). */
     fun withHairColor(hue: Float?, tone: Float): ScanResult {
         val mask = hairMask ?: return this
         return ScanResult(mesh, normals, flatShaded, atlas, HairColor.recolor(texture, mask, hairBase, hue, tone),
-            textureSize, hairMask, hairBase, smoothFaces, headShape, headFit, headSize)
+            textureSize, hairMask, hairBase, smoothFaces, headShape, headFit, headSize, translucent)
     }
 
     val triangleCount get() = mesh.faceCount
@@ -118,7 +124,7 @@ class ScanResult(
     fun objText(mtlFileName: String = "head.mtl"): String =
         ObjWriter.obj(mesh, normals, atlas, mtlFileName, HeadScanPipeline.MATERIAL, flatShaded, smoothFaces)
 
-    fun mtlText(textureFileName: String = "head_texture.png"): String = ObjWriter.mtl(HeadScanPipeline.MATERIAL, textureFileName)
+    fun mtlText(textureFileName: String = "head_texture.png"): String = ObjWriter.mtl(HeadScanPipeline.MATERIAL, textureFileName, alpha = translucent)
 
     /** A copy with the mesh stretched about the head origin (texture and UVs unchanged). */
     fun scaled(sx: Float, sy: Float, sz: Float): ScanResult = transformed(sx, sy, sz, 0f, 0f, 0f)
@@ -132,7 +138,7 @@ class ScanResult(
         }
         val m = Mesh(p, mesh.faces)
         val n = if (flatShaded) MeshOps.faceNormals(m) else MeshOps.vertexNormals(m)
-        return ScanResult(m, n, flatShaded, atlas, texture, textureSize, hairMask, hairBase, smoothFaces, headShape, headFit, headSize)
+        return ScanResult(m, n, flatShaded, atlas, texture, textureSize, hairMask, hairBase, smoothFaces, headShape, headFit, headSize, translucent)
     }
 
     /** Un-indexed triangle arrays for real-time preview: xyz, normal, texture st (t = 0 at the top row). */
