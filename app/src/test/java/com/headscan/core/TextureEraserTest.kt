@@ -27,7 +27,8 @@ class TextureEraserTest {
         // The same forehead stroke again at half strength: a quarter is left.
         val strokeC = EraseStroke(0.012f, 0.5f).apply { dabs.addAll(strokeB.dabs) }
         val out = TextureEraser.apply(r, listOf(strokeA, strokeB, strokeC))
-        assertTrue(out.translucent)
+        val under = assertNotNull(r.skinUnder, "selfie heads carry the generic head under the face")
+        assertTrue(!out.translucent, "erasing shows the generic skin, not holes")
         val size = r.textureSize
         val keepA = TextureEraser.keepMap(tris, size, listOf(strokeA))!!
         val keepBC = TextureEraser.keepMap(tris, size, listOf(strokeB, strokeC))!!
@@ -41,24 +42,41 @@ class TextureEraserTest {
         val probe = IntList(); val m = FloatArray(size * size)
         TextureEraser.stamp(tris, size, EraseDab(back.x, back.y, back.z, back.nx, back.ny, back.nz), 0.003f, m, probe)
         assertTrue(probe.size > 0)
-        for (i in 0 until probe.size) assertEquals(255, alpha(out.texture[probe[i]]), "back of the head stays solid")
-        // Whole head: only a small part erased; untouched texels keep their colour exactly.
-        val erased = out.texture.indices.count { alpha(out.texture[it]) < 255 }
-        assertTrue(erased in 100..size * size / 10, "erased $erased")
-        for (i in out.texture.indices) assertEquals(r.texture[i] and 0xFFFFFF, out.texture[i] and 0xFFFFFF)
+        for (i in 0 until probe.size) assertEquals(r.texture[probe[i]], out.texture[probe[i]], "back of the head untouched")
+        // Fully erased texels are the generic skin; everything stays solid; untouched texels keep their colour.
+        val keepAll = TextureEraser.keepMap(tris, size, listOf(strokeA, strokeB, strokeC))!!
+        for (i in out.texture.indices) {
+            assertEquals(255, alpha(out.texture[i]))
+            if (keepAll[i] >= 1f) assertEquals(r.texture[i], out.texture[i])
+            if (keepAll[i] <= 0f) assertEquals(under[i], out.texture[i])
+        }
+        val changed = out.texture.indices.count { out.texture[it] != r.texture[it] }
+        assertTrue(changed in 100..size * size / 10, "changed $changed")
+        // The generic head is plain skin where the face photo was: no eyes or brows (much less contrast).
+        fun lumaSpread(tex: IntArray): Float {
+            val l = keepA.indices.filter { keepA[it] < 0.01f }.map { 0.299f * ((tex[it] shr 16) and 255) + 0.587f * ((tex[it] shr 8) and 255) + 0.114f * (tex[it] and 255) }.sorted()
+            return l[l.size * 95 / 100] - l[l.size * 5 / 100]
+        }
+        println("cheek spread: photo ${lumaSpread(r.texture)}, generic ${lumaSpread(under)}")
+        // Heads without a generic layer (rear scans) turn see-through instead.
+        val seeThrough = TextureEraser.applyKeep(r.texture, keepA)
+        assertTrue(keepA.indices.any { keepA[it] < 0.01f && alpha(seeThrough[it]) < 5 })
+        val clear = r.withTexture(seeThrough, translucent = true)
 
         // Exports turn transparency on.
-        assertTrue(out.mtlText("t.png").contains("map_d t.png"))
+        assertTrue(clear.mtlText("t.png").contains("map_d t.png"))
         assertTrue(!r.mtlText("t.png").contains("map_d"))
-        val glb = GameExport.glb(out, ByteArray(8), "head")
+        val glb = GameExport.glb(clear, ByteArray(8), "head")
+        val jl0 = ByteBuffer.wrap(GameExport.glb(out, ByteArray(8), "head")).order(ByteOrder.LITTLE_ENDIAN).getInt(12)
+        assertTrue(!String(GameExport.glb(out, ByteArray(8), "head"), 20, jl0).contains("alphaMode"))
         val jl = ByteBuffer.wrap(glb).order(ByteOrder.LITTLE_ENDIAN).getInt(12)
         assertTrue(String(glb, 20, jl).contains("\"alphaMode\":\"BLEND\""))
         assertTrue(GameExport.vmt("head", true).contains("\$translucent"))
         var mipBytes = 0; var s = size; while (s >= 1) { mipBytes += s * s * 4; s /= 2 }
-        val vtf = GameExport.vtf(out.texture, size, alpha = true)
+        val vtf = GameExport.vtf(clear.texture, size, alpha = true)
         assertEquals(80 + mipBytes, vtf.size)
         assertEquals(12, ByteBuffer.wrap(vtf).order(ByteOrder.LITTLE_ENDIAN).getInt(52))
-        assertEquals(18 + size * size * 4, GameExport.tga(out.texture, size, alpha = true).size)
+        assertEquals(18 + size * size * 4, GameExport.tga(clear.texture, size, alpha = true).size)
 
         // For a look: the texture with erased parts over a checkerboard, next to the head files.
         val dir = File("build/erase_after").apply { mkdirs() }

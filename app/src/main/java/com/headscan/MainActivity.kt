@@ -141,7 +141,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
     private var targetTriangles = LOW_TRIANGLES
     private lateinit var selfie: SelfieCapture
     private var headStyle = HeadStyle.REALISTIC
-    private var hairStyle = HairStyle.AUTO
+    private var hairStyle = HairStyle.NONE
     private lateinit var hairGroup: View
     private lateinit var editPanel: View
     /** AI post-process options from the preview's Post process list (only one post process at a time). */
@@ -173,7 +173,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
     private var rearInput: Pair<List<Keyframe>, FloatArray>? = null      // kept so the preview can rebuild a rear scan
     private lateinit var editPost: android.widget.Spinner
     private var minimised = false
-    private var editHair = HairStyle.AUTO
+    private var editHair = HairStyle.NONE
     private var editDirty = false
     private var suppressEditEvents = false
     private lateinit var applyButton: Button
@@ -218,10 +218,10 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         optionsPanel = findViewById(R.id.options_panel)
         previewView = findViewById(R.id.preview_view)
         applySystemBarInsets()
-        // Every scan starts plain (no post process) with your own hair from the photos; both can be changed on the preview.
+        // Every scan starts plain (no post process) and with no hair; both can be changed on the preview.
         headStyle = HeadStyle.REALISTIC
         hairGroup = findViewById(R.id.hair_group)
-        hairStyle = HairStyle.AUTO
+        hairStyle = HairStyle.NONE
         val hairSpinner = findViewById<android.widget.Spinner>(R.id.hair_spinner)
         setupHairSpinner(hairSpinner, hairStyle) { h ->
             hairStyle = h
@@ -1081,7 +1081,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
             markDirty()
         }
         updateMatchButton()
-        setupHairSpinner(editHairSpinner, HairStyle.AUTO) { h ->
+        setupHairSpinner(editHairSpinner, HairStyle.NONE) { h ->
             if (h != editHair) {
                 editHair = h
                 if (!suppressEditEvents) markDirty()
@@ -1089,7 +1089,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         }
         applyButton.setOnClickListener { applyEdits() }
         findViewById<View>(R.id.edit_reset).setOnClickListener { previewView.resetZoom() }
-        resetShape(HairStyle.AUTO)
+        resetShape(HairStyle.NONE)
     }
 
     /** Position in the Post process list for the current choice. */
@@ -1861,6 +1861,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
     // Live painting state (erase mode only).
     private var eraseTris: TextureEraser.Tris? = null
     private var eraseBase: IntArray? = null       // texture before erasing (hair colour applied)
+    private var eraseUnder: IntArray? = null      // the generic head it blends back to (null = see-through)
     private var eraseKeep: FloatArray? = null     // kept amount from the finished strokes
     private var eraseLive: FloatArray? = null     // this stroke's brush amount per texel
     private var eraseShown: IntArray? = null      // what is on screen
@@ -1936,13 +1937,14 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         val strokes = eraseStrokes.toList()
         val hue = hairHue; val tone = hairTone
         lifecycleScope.launch(Dispatchers.Default) {
-            val base = result.withHairColor(hue, tone).texture
+            val colored = result.withHairColor(hue, tone)
+            val base = colored.texture; val under = colored.skinUnder
             val tris = TextureEraser.Tris.of(result)
             val keep = TextureEraser.keepMap(tris, result.textureSize, strokes) ?: FloatArray(result.textureSize * result.textureSize) { 1f }
-            val shown = TextureEraser.applyKeep(base, keep)
+            val shown = TextureEraser.applyKeep(base, keep, under)
             withContext(Dispatchers.Main) {
                 if (eraseBackup == null) return@withContext
-                eraseBase = base; eraseTris = tris; eraseKeep = keep; eraseShown = shown
+                eraseBase = base; eraseUnder = under; eraseTris = tris; eraseKeep = keep; eraseShown = shown
                 eraseLive = FloatArray(keep.size)
                 eraseBusy = false
             }
@@ -1958,12 +1960,10 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         val before = eraseTouched.size
         TextureEraser.stamp(tris, size, dab, stroke.radius, live, eraseTouched)
         // Update the texels this stroke has reached (all of them: a later dab can raise an earlier texel).
-        val base = eraseBase!!; val keep = eraseKeep!!; val shown = eraseShown!!
+        val base = eraseBase!!; val keep = eraseKeep!!; val shown = eraseShown!!; val under = eraseUnder
         for (i in 0 until eraseTouched.size) {
             val t = eraseTouched[i]
-            val k = keep[t] * (1f - stroke.strength * live[t])
-            val c = base[t]
-            shown[t] = (((((c ushr 24) and 255) * k + 0.5f).toInt().coerceIn(0, 255)) shl 24) or (c and 0xFFFFFF)
+            shown[t] = TextureEraser.blend(base[t], under?.get(t), keep[t] * (1f - stroke.strength * live[t]))
         }
         if (eraseTouched.size >= before) queueEraseUpload()
     }
@@ -2007,7 +2007,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         eraseBusy = true
         lifecycleScope.launch(Dispatchers.Default) {
             val keep = TextureEraser.keepMap(tris, result.textureSize, strokes) ?: FloatArray(result.textureSize * result.textureSize) { 1f }
-            val shown = TextureEraser.applyKeep(base, keep)
+            val shown = TextureEraser.applyKeep(base, keep, eraseUnder)
             withContext(Dispatchers.Main) {
                 if (eraseBackup == null) return@withContext
                 eraseKeep = keep; eraseShown = shown
@@ -2023,7 +2023,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         if (!keep) { eraseStrokes.clear(); eraseStrokes.addAll(backup) }
         eraseBackup = null
         eraseBack?.isEnabled = false
-        eraseBase = null; eraseKeep = null; eraseLive = null; eraseShown = null; eraseTris = null
+        eraseBase = null; eraseUnder = null; eraseKeep = null; eraseLive = null; eraseShown = null; eraseTris = null
         eraseBusy = false
         previewView.eraseMode = false
         erasePanel.visibility = View.GONE
@@ -2035,13 +2035,13 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         // The view without erasing has to come back after Discard even when there is no hair colour to apply.
         if (eraseStrokes.isEmpty()) pendingResult?.let { r -> previewView.replaceTexture(r.withHairColor(hairHue, hairTone).texture, r.textureSize) }
         val n = eraseStrokes.size
-        if (keep) showStatus(previewText(pendingResult) + if (n > 0) "\nErased parts are saved as see-through (PNG alpha)." else "")
+        if (keep) showStatus(previewText(pendingResult) + if (n > 0 && pendingResult?.skinUnder == null) "\nErased parts are saved as see-through (PNG alpha)." else "")
     }
 
     companion object {
         /** Preview Post process list, in [postIndex] order. */
         /** Hair offered in the app: your own hair from the photos, or none (the preset styles were removed). */
-        private val HAIR_CHOICES = listOf(HairStyle.AUTO, HairStyle.NONE)
+        private val HAIR_CHOICES = listOf(HairStyle.NONE, HairStyle.AUTO)
         private val POST_PROCESSES = listOf("None", "GoldenEye: Source style", "AI sharpen (Real-ESRGAN)", "AI denoise (Real-ESRGAN)", "AI skin detection")
         private const val REQUEST_CAMERA = 1
         /** Guided mode keeps the detail of its full-resolution photos with a bigger texture. */

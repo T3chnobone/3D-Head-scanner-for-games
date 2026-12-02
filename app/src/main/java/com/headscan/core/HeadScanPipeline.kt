@@ -104,18 +104,24 @@ class ScanResult(
     val headSize: FloatArray? = null,
     /** Parts of the texture were erased in the preview: its alpha matters, so exports turn transparency on. */
     val translucent: Boolean = false,
+    /**
+     * Selfie mode: the generic head (painted skin with its pore detail, and painted hair) under the photo face, same
+     * layout as [texture]. The preview's erase brush blends back to this. Null = erasing makes the texture see-through.
+     */
+    val skinUnder: IntArray? = null,
 ) {
     val canRecolorHair get() = hairMask != null
 
     /** A copy with another texture (same size and layout). */
     fun withTexture(argb: IntArray, translucent: Boolean = this.translucent): ScanResult =
-        ScanResult(mesh, normals, flatShaded, atlas, argb, textureSize, hairMask, hairBase, smoothFaces, headShape, headFit, headSize, translucent)
+        ScanResult(mesh, normals, flatShaded, atlas, argb, textureSize, hairMask, hairBase, smoothFaces, headShape, headFit, headSize, translucent, skinUnder)
 
     /** A copy with the hair recoloured (see [HairColor.recolor]). */
     fun withHairColor(hue: Float?, tone: Float): ScanResult {
         val mask = hairMask ?: return this
         return ScanResult(mesh, normals, flatShaded, atlas, HairColor.recolor(texture, mask, hairBase, hue, tone),
-            textureSize, hairMask, hairBase, smoothFaces, headShape, headFit, headSize, translucent)
+            textureSize, hairMask, hairBase, smoothFaces, headShape, headFit, headSize, translucent,
+            skinUnder?.let { HairColor.recolor(it, mask, hairBase, hue, tone) })
     }
 
     val triangleCount get() = mesh.faceCount
@@ -138,7 +144,7 @@ class ScanResult(
         }
         val m = Mesh(p, mesh.faces)
         val n = if (flatShaded) MeshOps.faceNormals(m) else MeshOps.vertexNormals(m)
-        return ScanResult(m, n, flatShaded, atlas, texture, textureSize, hairMask, hairBase, smoothFaces, headShape, headFit, headSize, translucent)
+        return ScanResult(m, n, flatShaded, atlas, texture, textureSize, hairMask, hairBase, smoothFaces, headShape, headFit, headSize, translucent, skinUnder)
     }
 
     /** Un-indexed triangle arrays for real-time preview: xyz, normal, texture st (t = 0 at the top row). */
@@ -236,7 +242,7 @@ class HeadScanPipeline(private val settings: ScanSettings = ScanSettings()) {
         val size = floatArrayOf(2 * head.rx, used.top - head.minY, head.noseZ - used.zBack)
         val fit = fitNote
         return ScanResult(r.mesh, r.normals, r.flatShaded, r.atlas, r.texture, r.textureSize, r.hairMask, r.hairBase, r.smoothFaces,
-            used, fit, size)
+            used, fit, size, skinUnder = r.skinUnder)
     }
 
     /** Segmenter labels already worked out for each photo (so the photos aren't labelled twice). */
@@ -268,6 +274,8 @@ class HeadScanPipeline(private val settings: ScanSettings = ScanSettings()) {
         var skin = 0xFFC89F86.toInt()
         /** AI segmenter classes of the surface, when [ScanSettings.aiSkin] is on. */
         var labels: LabelGrid? = null
+        /** The pore / stubble detail patch cut from the cheek (see [improveSkin]), 40 x 40 offsets, or null. */
+        var skinPatch: FloatArray? = null
         fun isSkin(x: Float, y: Float, z: Float) = labels?.skinOrUnknown(x, y, z) ?: true
         /** How much of the photo to use away from the face (per texel, and as a texture map); null = face only. */
         var photoT: FloatArray? = null
@@ -464,6 +472,8 @@ class HeadScanPipeline(private val settings: ScanSettings = ScanSettings()) {
             progress("Facial hair", 0.86f)
             facialHair(baker, texture, hairFill)
         }
+        // The generic head under the face, for the preview's erase brush: painted skin (and painted hair) everywhere.
+        val under = hairFill?.let { genericHead(baker, it) }
         val net = if (hairFill == null) null else when (s.enhance) {
             Enhance.SHARPEN -> AiModels.sharpen
             Enhance.DENOISE -> AiModels.denoise
@@ -478,13 +488,17 @@ class HeadScanPipeline(private val settings: ScanSettings = ScanSettings()) {
             } catch (e: Exception) { /* keep the un-enhanced texture */ }
         }
         if (s.style == HeadStyle.GOLDENEYE_SOURCE) {
-            baker.bakeShading(texture, SourceStyle.vertexOcclusion(mesh, normals), SourceStyle::shade)
-            // Fresh padding first: the sharpening reads a few texels past each island's edge, and stale padding
-            // there left a dark line along every seam.
-            baker.refreshPadding(texture, passes = 8)
-            SourceStyle.grade(texture, s.textureSize)
+            val occlusion = SourceStyle.vertexOcclusion(mesh, normals)
+            for (tex in listOfNotNull(texture, under)) {
+                baker.bakeShading(tex, occlusion, SourceStyle::shade)
+                // Fresh padding first: the sharpening reads a few texels past each island's edge, and stale padding
+                // there left a dark line along every seam.
+                baker.refreshPadding(tex, passes = 8)
+                SourceStyle.grade(tex, s.textureSize)
+            }
         }
         baker.refreshPadding(texture)
+        under?.let { baker.refreshPadding(it) }
         val flat = false
         // Low-poly game look (GoldenEye: Source style): big planes flat-shaded, eyes, lips and ears smooth.
         val smoothFaces = if (s.style == HeadStyle.GOLDENEYE_SOURCE) smoothMask(mesh, normals, hairFill?.head) else null
@@ -495,7 +509,35 @@ class HeadScanPipeline(private val settings: ScanSettings = ScanSettings()) {
         val outNormals = if (flat) MeshOps.faceNormals(mesh) else MeshOps.vertexNormals(mesh)
         progress("Done", 1f)
         val hairMask = hairFill?.let { hf -> baker.texelMap { x, y, z -> hf.head.hairColorAmount(x, y, z) } }
-        return ScanResult(mesh, outNormals, flat, atlas, texture, s.textureSize, hairMask, hairFill?.hair ?: 0, smoothFaces)
+        return ScanResult(mesh, outNormals, flat, atlas, texture, s.textureSize, hairMask, hairFill?.hair ?: 0, smoothFaces, skinUnder = under)
+    }
+
+    /**
+     * The generic head with no photo on it: the painted skin colour and hair everywhere, with the same pore detail
+     * as the painted parts of the head (so an erased face blends into the head around it).
+     */
+    private fun genericHead(baker: TextureBaker, hf: HairFill): IntArray {
+        val under = IntArray(settings.textureSize * settings.textureSize)
+        val patch = hf.skinPatch
+        val head = hf.head
+        val patchSize = 40
+        val tile = 0.03f
+        fun sample(a: Float, b: Float): Float {
+            val p = patch!!
+            val u = ((a / tile) % 1f + 1f) % 1f * patchSize; val v = ((b / tile) % 1f + 1f) % 1f * patchSize
+            return p[(v.toInt() % patchSize) * patchSize + (u.toInt() % patchSize)]
+        }
+        baker.mapTexelsT(under) { _, x, y, z, nx, ny, nz, _ ->
+            val c = hf.color(x, y, z)
+            if (patch == null) return@mapTexelsT c
+            val k = (1f - head.hairColorAmount(x, y, z)) * (1f - 0.7f * earAmt(head, x, y, z))
+            if (k <= 0.02f) return@mapTexelsT c
+            val wx = nx * nx; val wy = ny * ny; val wz = nz * nz
+            val d = (sample(y, z) * wx + sample(x, z) * wy + sample(x, y) * wz) / (wx + wy + wz) * 0.85f * k
+            fun ch(sh: Int) = (((c shr sh) and 255) + d).toInt().coerceIn(0, 255)
+            (0xFF shl 24) or (ch(16) shl 16) or (ch(8) shl 8) or ch(0)
+        }
+        return under
     }
 
     /**
@@ -541,6 +583,7 @@ class HeadScanPipeline(private val settings: ScanSettings = ScanSettings()) {
         }
         val patchSize = 40
         val patch = baker.skinDetailPatch(texture, cheek, patchSize) ?: return
+        hf.skinPatch = patch
         val tile = 0.03f     // metres covered by one repeat of the patch
         fun sample(a: Float, b: Float): Float {
             val u = ((a / tile) % 1f + 1f) % 1f * patchSize; val v = ((b / tile) % 1f + 1f) % 1f * patchSize

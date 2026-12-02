@@ -16,7 +16,8 @@ class EraseStroke(val radius: Float, val strength: Float) {
 }
 
 /**
- * The preview's erase brush: makes parts of the texture see-through (lower alpha). Strokes are kept in 3D, not as
+ * The preview's erase brush: blends parts of the photo texture back to the generic head under it (or, for a head
+ * without one, makes them see-through). Strokes are kept in 3D, not as
  * texels, so they still land in the same place after the head is rebuilt with a different texture layout.
  */
 object TextureEraser {
@@ -110,23 +111,32 @@ object TextureEraser {
         return sqrt(dx * dx + dy * dy)
     }
 
-    /** [texture] with its alpha multiplied by [keep]. */
-    fun applyKeep(texture: IntArray, keep: FloatArray): IntArray {
+    /**
+     * [texture] with the erased amount (1 - [keep]) blended back to [under] (the generic head), or, with no [under],
+     * with its alpha multiplied by [keep] (see-through).
+     */
+    fun applyKeep(texture: IntArray, keep: FloatArray, under: IntArray? = null): IntArray {
         val out = texture.copyOf()
-        for (i in out.indices) {
-            val k = keep[i]
-            if (k >= 1f) continue
-            val c = out[i]
-            val a = (((c ushr 24) and 255) * k + 0.5f).toInt().coerceIn(0, 255)
-            out[i] = (a shl 24) or (c and 0xFFFFFF)
-        }
+        for (i in out.indices) out[i] = blend(texture[i], under?.get(i), keep[i])
         return out
     }
 
-    /** A copy of [r] with the strokes erased (marked [ScanResult.translucent] so exports keep the alpha). */
+    /** One texel: [c] kept by [k] (0..1), over [u] if given, else fading out. */
+    fun blend(c: Int, u: Int?, k: Float): Int {
+        if (k >= 1f) return c
+        if (u == null) {
+            val a = (((c ushr 24) and 255) * k + 0.5f).toInt().coerceIn(0, 255)
+            return (a shl 24) or (c and 0xFFFFFF)
+        }
+        fun ch(sh: Int) = (((u shr sh) and 255) + (((c shr sh) and 255) - ((u shr sh) and 255)) * k + 0.5f).toInt().coerceIn(0, 255)
+        return (0xFF shl 24) or (ch(16) shl 16) or (ch(8) shl 8) or ch(0)
+    }
+
+    /** A copy of [r] with the strokes erased: the generic head shows through, or (without one) it turns see-through. */
     fun apply(r: ScanResult, strokes: List<EraseStroke>): ScanResult {
         val keep = keepMap(Tris.of(r), r.textureSize, strokes) ?: return r
-        return r.withTexture(applyKeep(r.texture, keep), translucent = true)
+        val under = r.skinUnder
+        return r.withTexture(applyKeep(r.texture, keep, under), translucent = r.translucent || under == null)
     }
 
     /**
