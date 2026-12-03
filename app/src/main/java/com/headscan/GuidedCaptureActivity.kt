@@ -57,16 +57,7 @@ import kotlin.math.sqrt
  */
 class GuidedCaptureActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
-    /** One pose. [yaw]/[pitch] are the target turn (+ = to the person's left) and tilt (+ = chin up), degrees. */
-    private class Step(val title: String, val speech: String, val yaw: Float, val pitch: Float)
-
-    private val steps = listOf(
-        Step("Look straight at the screen", "Hold the phone at arm's length, straight in front of your face, and look at the screen. Fit your face inside the oval.", 0f, 0f),
-        Step("Turn your head to your left", "Now slowly turn your head to your left, as if looking over your left shoulder. Keep your eyes on the screen if you can.", 35f, 0f),
-        Step("Turn your head to your right", "Now slowly turn your head to your right.", -35f, 0f),
-        Step("Tilt your chin up", "Face the screen again, then tilt your chin up towards the ceiling, so the phone can see under your chin.", 0f, 28f),
-        Step("Tilt your head down", "Now tilt your head down, so the phone can see the top of your head. Keep your eyes on the screen.", 0f, -28f),
-    )
+    private val steps = PoseGuide.STEPS
 
     private lateinit var previewView: PreviewView
     private lateinit var overlay: GuideOverlay
@@ -242,26 +233,7 @@ class GuidedCaptureActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         else if (lastHint != "hold" && now >= reasonUntil) { lastHint = "hold"; detail.text = "That's it, hold still…" }
     }
 
-    private fun poseProblem(s: Step, yaw: Float, pitch: Float): String? {
-        val ty = s.yaw; val tp = s.pitch
-        if (step == 0) {
-            if (abs(yaw) > 7f) return if (yaw > 0) "Turn your head slightly to your right, to face the screen." else "Turn your head slightly to your left, to face the screen."
-            return null
-        }
-        if (ty != 0f) {
-            val want = abs(ty); val got = yaw * kotlin.math.sign(ty)
-            val side = if (ty > 0) "left" else "right"
-            if (got < want - 9f) return "Turn a bit more to your $side."
-            if (got > want + 15f) return "That's too far. Turn back a little."
-            if (abs(pitch) > 15f) return if (pitch > 0) "Lower your chin a little." else "Lift your chin a little."
-            return null
-        }
-        val want = abs(tp); val got = pitch * kotlin.math.sign(tp)
-        if (got < want - 8f) return if (tp > 0) "Tilt your chin up a bit more." else "Tilt your head down a bit more."
-        if (got > want + 15f) return "That's too far. Come back a little."
-        if (abs(yaw) > 12f) return if (yaw > 0) "Turn your head slightly to your right, to face the phone." else "Turn your head slightly to your left, to face the phone."
-        return null
-    }
+    private fun poseProblem(s: PoseGuide.Step, yaw: Float, pitch: Float): String? = PoseGuide.problem(steps.indexOf(s), yaw, pitch)
 
     /** Until when the reason the last photo was turned down stays on screen. */
     private var reasonUntil = 0L
@@ -431,6 +403,9 @@ class GuideOverlay(context: android.content.Context) : View(context) {
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val dim = Paint().apply { color = 0x66000000 }
 
+    /** Room to leave at the bottom (for buttons drawn over the overlay), pixels. */
+    var bottomInset = 0f
+        set(v) { field = v; invalidate() }
     fun setStep(i: Int, n: Int, yaw: Float, pitch: Float) { step = i; steps = n; targetYaw = yaw; targetPitch = pitch; invalidate() }
     fun setLive(yaw: Float?, pitch: Float?, ok: Boolean) { liveYaw = yaw; livePitch = pitch; good = ok; invalidate() }
 
@@ -446,7 +421,7 @@ class GuideOverlay(context: android.content.Context) : View(context) {
         c.drawOval(oval, stroke)
         // Pose diagram, bottom left.
         val r = w * 0.11f
-        val dcx = w * 0.2f; val dcy = h - r * 3.2f
+        val dcx = w * 0.2f; val dcy = h - maxOf(r * 3.2f, bottomInset + r * 2.1f)
         fill.color = 0xCC000000.toInt()
         c.drawRoundRect(RectF(dcx - r * 1.7f, dcy - r * 1.7f, dcx + r * 1.7f, dcy + r * 1.9f), 24f, 24f, fill)
         drawHead(c, dcx, dcy, r, targetYaw, targetPitch)

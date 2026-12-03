@@ -42,6 +42,25 @@ class SelfieCapture(private val workDir: File, private val saveJpeg: (ByteArray,
     /** Set when the head is turned to a side that has no sharp still yet: (side, the tracked view to line up with). */
     @Volatile var sideShotRequest: Pair<Int, Keyframe>? = null
 
+    /**
+     * Guided capture (like the 5-photo mode): the pose the person is asked for, as an index into [PoseGuide.STEPS]
+     * ([PoseGuide.STEPS].size = all done). A step is done once the head has been held in that pose for a moment
+     * and a view from there has been captured. Views are still taken all the way through, not just at the poses.
+     */
+    @Volatile var guideStep = 0
+        private set
+    /** Live head turn (+ = to the person's left) and tilt (+ = chin up), degrees; null = no face. */
+    @Volatile var liveTurn: Float? = null
+        private set
+    @Volatile var liveTilt: Float? = null
+        private set
+    /** The head is in the pose asked for. */
+    @Volatile var liveGood = false
+        private set
+    private var goodSince = 0L
+    /** +1 when the face frame's +X is the person's left, -1 when it's their right (0 = not known yet). */
+    private var leftSign = 0f
+
     /** Which sides (one way, the other way) have a sharp still. */
     fun sidesDone(): BooleanArray = sideDone.copyOf()
 
@@ -53,6 +72,7 @@ class SelfieCapture(private val workDir: File, private val saveJpeg: (ByteArray,
         keyframes.clear(); dirs.clear(); vertexSum = null; vertexCount = 0; triangles = null
         coverage.fill(false); lastMs = 0; sideA = false; sideB = false; up = false; down = false
         sideShots.clear(); sideDone.fill(false); sideTries.fill(0); sideShotRequest = null
+        guideStep = 0; liveTurn = null; liveTilt = null; liveGood = false; goodSince = 0L
     }
 
     fun findFace(session: Session): AugmentedFace? =
@@ -66,14 +86,15 @@ class SelfieCapture(private val workDir: File, private val saveJpeg: (ByteArray,
 
     /** Called every frame while capturing. Returns the hint to show. */
     fun update(session: Session, frame: Frame, force: Boolean = false): String {
-        val face = findFace(session) ?: return progressText("Can't see your face – look at the screen, with your whole face in view.")
+        val face = findFace(session) ?: return noPose("Can't see your face – look at the screen, with your whole face in view.")
         val camInFace = face.centerPose.inverse().compose(frame.camera.pose)
         val t = camInFace.translation
         val dist = sqrt(t[0] * t[0] + t[1] * t[1] + t[2] * t[2])
-        if (dist < 0.15f) return progressText("Too close – hold the phone a bit further away.")
-        if (dist > 0.8f) return progressText("Too far – bring the phone closer.")
+        if (dist < 0.15f) return noPose("Too close – hold the phone a bit further away.")
+        if (dist > 0.8f) return noPose("Too far – bring the phone closer.")
         val dir = floatArrayOf(t[0] / dist, t[1] / dist, t[2] / dist)
         val now = SystemClock.uptimeMillis()
+        followGuide(face, dir, now)
         if (!force) {
             if (now - lastMs < MIN_INTERVAL_MS || keyframes.size >= MAX_KEYFRAMES) return progressText(null)
             var minAngle = 180.0
@@ -102,19 +123,50 @@ class SelfieCapture(private val workDir: File, private val saveJpeg: (ByteArray,
         return progressText(null)
     }
 
-    val isComplete get() = sideA && sideB && up && down
+    val isComplete get() = guideStep >= PoseGuide.STEPS.size
+
+    private fun noPose(problem: String): String {
+        liveTurn = null; liveTilt = null; liveGood = false; goodSince = 0L
+        return progressText(problem)
+    }
+
+    /** Works out the head's pose against the step asked for, and moves on to the next step once it's done. */
+    private fun followGuide(face: AugmentedFace, dir: FloatArray, now: Long) {
+        if (leftSign == 0f) {
+            // Face points 33 and 263 are the outer corners of the person's right and left eye.
+            val vb = face.meshVertices
+            if (vb.limit() >= 3 * 264) {
+                val d = vb.get(3 * 263) - vb.get(3 * 33)
+                if (kotlin.math.abs(d) > 1e-4f) leftSign = if (d > 0) 1f else -1f
+            }
+        }
+        val s = if (leftSign == 0f) 1f else leftSign
+        // The camera seen from the face: turning the head to the left moves the camera toward the face's right.
+        val turn = -Math.toDegrees(atan2(dir[0].toDouble(), dir[2].toDouble())).toFloat() * s
+        val tilt = -Math.toDegrees(asin(dir[1].toDouble())).toFloat()
+        liveTurn = turn; liveTilt = tilt
+        val i = guideStep
+        if (i >= PoseGuide.STEPS.size) { liveGood = true; return }
+        val good = PoseGuide.problem(i, turn, tilt) == null
+        liveGood = good
+        if (!good) { goodSince = 0L; return }
+        if (goodSince == 0L) goodSince = now
+        // Held for a moment, with a view taken from about here: next pose.
+        val covered = keyframes.size >= MAX_KEYFRAMES || dirs.any { d -> d[0] * dir[0] + d[1] * dir[1] + d[2] * dir[2] > COVERED_DOT }
+        if (now - goodSince >= HOLD_MS && covered) { guideStep = i + 1; goodSince = 0L; liveGood = false }
+    }
 
     private fun progressText(problem: String?): String {
-        val sb = StringBuilder("Captured ${keyframes.size} views\n")
+        val n = PoseGuide.STEPS.size
+        val i = guideStep
+        val sb = StringBuilder()
+        if (i < n) sb.append("Step ${i + 1} of $n: ${PoseGuide.STEPS[i].title}") else sb.append("All $n poses done · ${keyframes.size} views")
+        sb.append('\n')
         if (problem != null) return sb.append(problem).toString()
-        val missing = ArrayList<String>()
-        if (!sideA) missing.add("turn your head well round one way (as far as you can while still seeing the screen)")
-        if (!sideB) missing.add("well round the other way")
-        if (!up) missing.add("tilt your chin up")
-        if (!down) missing.add("tilt your chin down")
-        if (missing.isEmpty()) sb.append("All angles captured. Look straight at the screen and tap Finish – a full-resolution photo is taken then.")
-        else sb.append("Keep the phone still and slowly ").append(missing.joinToString(", then ")).append('.')
-        if (!(sideDone[0] && sideDone[1])) sb.append("\nWhen you're turned part way, the app pauses for a second to take a sharp photo of that side: hold still.")
+        if (i >= n) return sb.append("Look straight at the screen and tap Finish – a full-resolution photo is taken then.").toString()
+        val turn = liveTurn; val tilt = liveTilt
+        val p = if (turn != null && tilt != null) PoseGuide.problem(i, turn, tilt) else null
+        sb.append(p ?: "That's it, hold still…")
         return sb.toString()
     }
 
@@ -154,6 +206,8 @@ class SelfieCapture(private val workDir: File, private val saveJpeg: (ByteArray,
 
     companion object {
         const val YAW_BINS = 12
+        private const val HOLD_MS = 700L
+        private val COVERED_DOT = kotlin.math.cos(Math.toRadians(10.0)).toFloat()
         private const val NEW_VIEW_DEG = 6.0
         private const val MIN_INTERVAL_MS = 200L
         private const val MAX_KEYFRAMES = 40

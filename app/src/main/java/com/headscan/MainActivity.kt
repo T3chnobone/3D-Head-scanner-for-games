@@ -210,6 +210,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
 
         surfaceView = findViewById(R.id.surface_view)
         coverageView = findViewById(R.id.coverage_view)
+        setupGuide()
         statusText = findViewById(R.id.status_text)
         actionButton = findViewById(R.id.action_button)
         secondaryButton = findViewById(R.id.secondary_button)
@@ -378,6 +379,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
     }
 
     override fun onDestroy() {
+        tts?.stop(); tts?.shutdown()
         session?.close()
         session = null
         jpegWriter.shutdown()
@@ -488,14 +490,11 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                     return
                 }
                 hint(selfie.update(s, frame))
+                showSelfieGuide()
                 selfie.sideShotRequest?.let { req -> if (!sideShotBusy) { sideShotBusy = true; runOnUiThread { takeSideShot(req.first, req.second) } } }
                 if (selfie.keyframes.size != before) {
-                    val snapshot = selfie.coverage.copyOf()
                     val count = selfie.keyframes.size
-                    runOnUiThread {
-                        coverageView.update(snapshot, crosshair = false)
-                        actionButton.isEnabled = count >= SelfieCapture.MIN_KEYFRAMES
-                    }
+                    runOnUiThread { actionButton.isEnabled = count >= SelfieCapture.MIN_KEYFRAMES }
                 }
             }
             else -> Unit
@@ -634,8 +633,9 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         val sb = StringBuilder()
         sb.append("Captured ${keyframes.size} views · ${covered * 100 / COVERAGE_BINS}% of the way around\n")
         sb.append(problem ?: when {
-            covered < FINISH_BINS -> "Walk slowly around the head, following the yellow arrow. You can finish at three-quarters of the ring."
-            covered < COVERAGE_BINS || highViews < 2 -> "That's enough to finish: stand in front of the face and tap Finish.\nOptional: carry on round, or raise the phone over the top of the head, for a better result."
+            covered < FINISH_BINS -> walkText() + " You can finish at three-quarters of the ring."
+            covered < COVERAGE_BINS || highViews < 2 -> "That's enough to finish: stand in front of the face and tap Finish. Or, for a better result, " +
+                (if (covered < COVERAGE_BINS) walkText().replaceFirstChar { it.lowercase() } else "raise the phone over the top of the head, still pointing at it.")
             else -> "All done! Stand in front of the face and tap Finish – a full-resolution photo is taken from there."
         })
         return sb.toString()
@@ -714,6 +714,13 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
     }
     private var shownBin = -2
     private var shownWay = 0
+
+    /** Rear capture: which way to walk, in words (the yellow arrow on the ring points the same way). */
+    private fun walkText(): String = when (shownWay) {
+        1 -> "Walk slowly to your right around the head, keeping the phone pointed at it."
+        -1 -> "Walk slowly to your left around the head, keeping the phone pointed at it."
+        else -> "Hold the phone here, pointed at the head, for a moment."
+    }
 
     // ---------------------------------------------------------------- processing
 
@@ -1514,6 +1521,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         if (guidedMode) showStatus(GUIDED_HINT) else if (imageMode) showStatus(IMAGE_HINT)
         coverageView.update(BooleanArray(0), crosshair = false)
         coverageView.setPosition(-1, 0); shownBin = -2
+        if (::guideOverlay.isInitialized) guideOverlay.visibility = View.GONE
     }
 
     private fun enterCapturing() {
@@ -1523,10 +1531,14 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         secondaryButton.isEnabled = true
         secondaryButton.text = "Cancel"
         secondaryButton.visibility = View.VISIBLE
-        coverageView.update(if (selfieMode) selfie.coverage.copyOf() else coverage.copyOf(), crosshair = false)
+        // Front camera: the pose guide (like the 5-photo mode) instead of the ring.
+        coverageView.update(if (selfieMode) BooleanArray(0) else coverage.copyOf(), crosshair = false)
+        if (selfieMode) { spokenStep = -1; guideOverlay.setStep(0, PoseGuide.STEPS.size, 0f, 0f); guideOverlay.setLive(null, null, false); guideOverlay.visibility = View.VISIBLE }
     }
 
     private fun enterProcessing() {
+        guideOverlay.visibility = View.GONE
+        tts?.stop()
         optionsPanel.visibility = View.GONE
         actionButton.isEnabled = false
         secondaryButton.visibility = View.GONE
@@ -1731,6 +1743,8 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         if (text == lastHint) return
         lastHint = text
         runOnUiThread { if (state == State.AIM || state == State.CAPTURING) statusText.text = text }
+        // While capturing, the instruction (the line under the progress line) is spoken too, like the 5-photo mode.
+        if (state == State.CAPTURING) speakHint(text.substringAfter('\n', "").substringBefore('\n'))
     }
 
     private fun showStatus(text: String) { statusText.text = text }
@@ -2038,6 +2052,70 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         if (eraseStrokes.isEmpty()) pendingResult?.let { r -> previewView.replaceTexture(r.withHairColor(hairHue, hairTone).texture, r.textureSize) }
         val n = eraseStrokes.size
         if (keep) showStatus(previewText(pendingResult) + if (n > 0 && pendingResult?.skinUnder == null) "\nErased parts are saved as see-through (PNG alpha)." else "")
+    }
+
+
+    // ------------------------------------------------------------------ capture guidance (spoken + drawn)
+
+    private lateinit var guideOverlay: GuideOverlay
+    private var tts: android.speech.tts.TextToSpeech? = null
+    @Volatile private var ttsReady = false
+    @Volatile private var spokenStep = -1
+    private var lastSpoken = ""
+    private var lastSpokenMs = 0L
+
+    private fun setupGuide() {
+        val root = findViewById<android.widget.FrameLayout>(R.id.root)
+        guideOverlay = GuideOverlay(this).apply { visibility = View.GONE }
+        // Over the camera view, under the instructions and buttons.
+        root.addView(guideOverlay, root.indexOfChild(coverageView) + 1, android.widget.FrameLayout.LayoutParams(-1, -1))
+        val bottomPanel = findViewById<View>(R.id.bottom_panel)
+        bottomPanel.addOnLayoutChangeListener { v, _, top, _, _, _, _, _, _ ->
+            guideOverlay.bottomInset = (root.height - top).toFloat().coerceAtLeast(0f) + 8 * resources.displayMetrics.density
+        }
+        tts = android.speech.tts.TextToSpeech(this) { status ->
+            if (status == android.speech.tts.TextToSpeech.SUCCESS) {
+                tts?.language = java.util.Locale.getDefault()
+                tts?.setSpeechRate(0.95f)
+                ttsReady = true
+            }
+        }
+    }
+
+    private fun say(text: String, flush: Boolean) {
+        if (!ttsReady || text.isBlank()) return
+        tts?.speak(text, if (flush) android.speech.tts.TextToSpeech.QUEUE_FLUSH else android.speech.tts.TextToSpeech.QUEUE_ADD, null, "c${SystemClock.uptimeMillis()}")
+    }
+
+    /** Says a capture instruction when it changes (not more than every 3 s), and repeats it every 8 s while it stands. */
+    private fun speakHint(text: String) {
+        if (text.isBlank() || text.startsWith("That's it")) return
+        val now = SystemClock.uptimeMillis()
+        if (tts?.isSpeaking == true) return
+        if ((text != lastSpoken && now - lastSpokenMs > 3000) || now - lastSpokenMs > 8000) {
+            say(text, flush = true); lastSpoken = text; lastSpokenMs = now
+        }
+    }
+
+    /** Front ARCore capture: draws the pose asked for and the live head pose, and says each new step. */
+    private fun showSelfieGuide() {
+        val i = selfie.guideStep
+        val n = PoseGuide.STEPS.size
+        val turn = selfie.liveTurn; val tilt = selfie.liveTilt; val good = selfie.liveGood
+        if (i != spokenStep) {
+            val first = spokenStep < 0
+            spokenStep = i
+            if (!first) buzz()
+            say(if (i < n) (if (first) "" else "Got it. ") + PoseGuide.STEPS[i].speech
+                else "All done. Look straight at the screen and tap Finish.", flush = true)
+            lastSpokenMs = SystemClock.uptimeMillis()
+        }
+        runOnUiThread {
+            if (state != State.CAPTURING || !selfieMode) return@runOnUiThread
+            if (i < n) guideOverlay.setStep(i, n, PoseGuide.STEPS[i].yaw, PoseGuide.STEPS[i].pitch)
+            else guideOverlay.setStep(n, n, 0f, 0f)
+            guideOverlay.setLive(turn, tilt, good)
+        }
     }
 
     companion object {

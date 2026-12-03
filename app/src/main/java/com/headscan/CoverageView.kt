@@ -32,6 +32,10 @@ class CoverageView @JvmOverloads constructor(context: Context, attrs: AttributeS
     private val markPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; style = Paint.Style.FILL }
     private val arrowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(255, 213, 79); style = Paint.Style.FILL }
     private val path = android.graphics.Path()
+    private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(255, 213, 79); textSize = 26f * density; textAlign = Paint.Align.CENTER; isFakeBoldText = true
+    }
+    private val labelShadow = Paint(labelPaint).apply { color = Color.BLACK; style = Paint.Style.STROKE; strokeWidth = 6f * density }
 
     fun update(newBins: BooleanArray, crosshair: Boolean) {
         bins = newBins.copyOf()
@@ -60,18 +64,21 @@ class CoverageView @JvmOverloads constructor(context: Context, attrs: AttributeS
         val r = min(width, height) * 0.42f
         oval.set(cx - r, cy - r, cx + r, cy + r)
         val sweep = 360f / bins.size
+        // A map seen from above, the way you are facing (toward the head) up: bin 0 = the starting (front) view at the
+        // bottom, toward you. Walking to your right (bins counting up) moves you round to the right of the map, so
+        // the bins run anticlockwise on screen.
         for (i in bins.indices) {
             ringPaint.color = if (bins[i]) Color.argb(230, 67, 160, 71) else Color.argb(120, 255, 255, 255)
-            // Bin 0 = the starting (front) view, drawn at the bottom of the ring, i.e. toward the user.
-            canvas.drawArc(oval, 90f + i * sweep + 1f, sweep - 2f, false, ringPaint)
+            canvas.drawArc(oval, 90f - (i + 1) * sweep + 1f, sweep - 2f, false, ringPaint)
         }
         if (here !in bins.indices) return
         // You are here: a dot on the ring; an arrow beside it points the way to walk.
-        val a = Math.toRadians((90.0 + (here + 0.5) * sweep))
+        val a = Math.toRadians((90.0 - (here + 0.5) * sweep))
         val px = cx + r * kotlin.math.cos(a).toFloat(); val py = cy + r * kotlin.math.sin(a).toFloat()
         canvas.drawCircle(px, py, 9f * density, markPaint)
         if (walk != 0) {
-            val tx = -kotlin.math.sin(a).toFloat() * walk; val ty = kotlin.math.cos(a).toFloat() * walk   // along the ring
+            // Along the ring toward higher bins is the clockwise-negative way round.
+            val tx = kotlin.math.sin(a).toFloat() * walk; val ty = -kotlin.math.cos(a).toFloat() * walk
             val nx = kotlin.math.cos(a).toFloat(); val ny = kotlin.math.sin(a).toFloat()
             val base = 18f * density; val len = 22f * density; val half = 11f * density
             val bx = px + tx * base; val by = py + ty * base
@@ -81,6 +88,10 @@ class CoverageView @JvmOverloads constructor(context: Context, attrs: AttributeS
             path.lineTo(bx - nx * half, by - ny * half)
             path.close()
             canvas.drawPath(path, arrowPaint)
+            // The same in words, big, above the ring.
+            val label = if (walk > 0) "Walk right →" else "← Walk left"
+            canvas.drawText(label, cx, cy - r - 24f * density, labelShadow)
+            canvas.drawText(label, cx, cy - r - 24f * density, labelPaint)
         }
     }
 }
