@@ -67,4 +67,19 @@ class MultiPhotoFaceTest {
             assertTrue(err < 25f, "view $i lines up")
         }
     }
+
+    @Test
+    fun threePhotosBuildAHead() {
+        // "3 guided photos": front, left and right only.
+        val (w, t) = canonical()
+        val poses = listOf(0f to 0f, 35f to 0f, -35f to 0f)
+        val r = MultiPhotoFace.build(poses.mapIndexed { i, (y, p) -> view(w, y, p, "v$i") }, t)
+        assertTrue(r.keyframes.size == 3, "all three photos placed")
+        val skin = RgbImage(1200, 1600, IntArray(1200 * 1600) { 0xFFC89F86.toInt() })
+        val head = HeadScanPipeline(ScanSettings(targetTriangles = 1500, hairStyle = HairStyle.NONE))
+            .runSelfie(r.keyframes, r.vertices, r.triangles, { skin })
+        println("3 photos: ${head.triangleCount} triangles, ${head.textureSize}px texture")
+        assertTrue(head.triangleCount in 1000..2000)
+        assertNotNull(head.skinUnder)
+    }
 }

@@ -50,14 +50,15 @@ import kotlin.math.max
 import kotlin.math.sqrt
 
 /**
- * "Front (5 guided photos)": takes five full-resolution photos with the front camera (front, each side, chin up,
+ * "Front (5 guided photos)" / "Front (3 guided photos)": takes five (or three: front and each side) full-resolution photos with the front camera (front, each side, chin up,
  * head down), talking the person through each pose and drawing the pose on screen. Each photo is taken by itself
  * once the head has been held in the right pose for a moment. The photos and the face points found in them are left
  * in [GuidedPhotos] for [MainActivity] to build the head from.
  */
 class GuidedCaptureActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
-    private val steps = PoseGuide.STEPS
+    /** The poses for this run: all five, or the first three (front, left, right) for "3 guided photos". */
+    private val steps by lazy { PoseGuide.STEPS.take(if (intent.getIntExtra(EXTRA_PHOTOS, 5) == 3) 3 else 5) }
 
     private lateinit var previewView: PreviewView
     private lateinit var overlay: GuideOverlay
@@ -379,6 +380,8 @@ class GuidedCaptureActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     companion object {
         private const val HOLD_MS = 900L
+        /** Intent extra: how many photos to take (3 or 5). */
+        const val EXTRA_PHOTOS = "photos"
         private const val MAX_SIDE = 2400
     }
 }

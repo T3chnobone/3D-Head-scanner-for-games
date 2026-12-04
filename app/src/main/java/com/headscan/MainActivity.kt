@@ -130,6 +130,9 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
     private var imageMode = false
     /** Guided mode (an Image-mode variant): five full-resolution front-camera photos taken with spoken guidance. */
     private var guidedMode = false
+    /** Guided mode: 5 photos (front, left, right, chin up, head down) or 3 (front, left, right). */
+    private var guidedCount = 5
+    private val GUIDED_HINT get() = if (guidedCount == 3) GUIDED_HINT_3 else GUIDED_HINT_5
     private val guidedLauncher = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()) { res ->
         if (res.resultCode == RESULT_OK && GuidedPhotos.views.isNotEmpty()) processGuided()
         else if (state == State.AIM) showStatus("Guided photos cancelled.\n\n$GUIDED_HINT")
@@ -237,6 +240,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         selfieMode = prefs.getBoolean("selfie", false)
         imageMode = prefs.getBoolean("image", false)
         guidedMode = imageMode && prefs.getBoolean("guided", false)
+        guidedCount = if (prefs.getInt("guided_count", 5) == 3) 3 else 5
         hairGroup.visibility = View.VISIBLE     // every mode now builds the head from the head model, with a hairstyle
         targetTriangles = prefs.getInt("triangles", LOW_TRIANGLES)
         val qualityGroup = findViewById<RadioGroup>(R.id.quality_group)
@@ -264,7 +268,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         actionButton.setOnClickListener {
             when (state) {
                 State.AIM -> if (guidedMode) {
-                    guidedLauncher.launch(android.content.Intent(this, GuidedCaptureActivity::class.java))
+                    guidedLauncher.launch(android.content.Intent(this, GuidedCaptureActivity::class.java).putExtra(GuidedCaptureActivity.EXTRA_PHOTOS, guidedCount))
                 } else if (imageMode) {
                     showStatus("Opening your photos…")
                     pickImage.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
@@ -1206,17 +1210,18 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
 
     /** "Select capture method:" – Front (selfie), Rear (ARCore) or Image (a picture from the library). */
     private fun setupModeSpinner(spinner: android.widget.Spinner) {
-        val labels = listOf("Front (selfie)", "Rear (ARCore)", "Image", "Front (5 guided photos)")
+        val labels = listOf("Front (selfie)", "Rear (ARCore)", "Image", "Front (5 guided photos)", "Front (3 guided photos)")
         val adapter = android.widget.ArrayAdapter(this, R.layout.spinner_item, labels)
         adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
         spinner.adapter = adapter
-        spinner.setSelection(if (guidedMode) 3 else if (imageMode) 2 else if (selfieMode) 0 else 1, false)
+        spinner.setSelection(if (guidedMode) (if (guidedCount == 3) 4 else 3) else if (imageMode) 2 else if (selfieMode) 0 else 1, false)
         spinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
                 if (state != State.AIM) return
-                val wantImage = position == 2 || position == 3
-                val wantGuided = position == 3
-                prefs.edit().putBoolean("image", wantImage).putBoolean("guided", wantGuided).apply()
+                val wantImage = position == 2 || position == 3 || position == 4
+                val wantGuided = position == 3 || position == 4
+                if (wantGuided) guidedCount = if (position == 4) 3 else 5
+                prefs.edit().putBoolean("image", wantImage).putBoolean("guided", wantGuided).putInt("guided_count", guidedCount).apply()
                 if (wantImage) {
                     val was = imageMode
                     guidedMode = wantGuided
@@ -2128,7 +2133,12 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         private const val GUIDED_TEXTURE = 2048
         /** Sharp-photo attempts before asking the person what to do. */
         private const val DETAIL_TRIES = 3
-        private const val GUIDED_HINT = "5 guided photos: tap Start, hold the phone at arm's length and follow the voice. " +
+        private const val GUIDED_HINT_3 = "3 guided photos: tap Start, hold the phone at arm's length and follow the voice. " +
+            "The front camera takes three full-resolution photos (front, your left, your right) by itself when you hold each pose; " +
+            "an outline shows where your face goes and a diagram shows each pose. Turn the sound on. Quicker than 5 photos, " +
+            "but the underside of the chin and the top of the head are filled in from the head model. " +
+            "Soft, even light (a window in front of you) gives the best skin."
+        private const val GUIDED_HINT_5 = "5 guided photos: tap Start, hold the phone at arm's length and follow the voice. " +
             "The front camera takes five full-resolution photos (front, your left, your right, chin up, head down) by itself " +
             "when you hold each pose; an outline shows where your face goes and a diagram shows each pose. Turn the sound on. " +
             "Soft, even light (a window in front of you) gives the best skin."
